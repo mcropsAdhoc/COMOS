@@ -17,6 +17,11 @@ import { paymentReference, requote } from './settlement.js';
 import { loadQuote } from './quotes.js';
 import { handleWebhook, type SettlementDeps } from './settlement.js';
 import { listExceptions, resolveException } from './exceptions.js';
+import { DEFAULT_THRESHOLDS, syncAlerts, type Thresholds } from './alerts.js';
+import { LogNotifier, type Notifier } from './notifier.js';
+import { recordIntegrity, runIntegrity } from './integrity.js';
+import { confirmEvidence, enterEvidence, readinessReport } from './readiness.js';
+import { opsDeclareUnknownPayoutFailed } from './settlement.js';
 import { runNetting } from './netting.js';
 import { reconcileStatements } from './statements.js';
 import { confirmFee, enterFee } from './fees.js';
@@ -38,6 +43,7 @@ interface RouteDef {
 }
 const registry: RouteDef[] = [];
 
+const requireRole2 = (p: Principal, roles: readonly Role[]) => { if (!p.roles.some((r) => roles.includes(r))) throw new AuthError(403, 'insufficient role'); };
 const principalOf = (req: FastifyRequest): Principal => {
   if (!req.principal) throw new AuthError(401, 'authentication required');
   return req.principal;
@@ -50,7 +56,7 @@ function idemKey(req: FastifyRequest): string {
   return k;
 }
 
-export interface RouteDeps { db: Db; fieldKeys: KeyProvider; settlement?: SettlementDeps }
+export interface RouteDeps { db: Db; fieldKeys: KeyProvider; mode: string; settlement?: SettlementDeps; notifier?: Notifier; thresholds?: Thresholds }
 
 export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   const { db } = deps;
@@ -254,10 +260,53 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   }
   void countsByState;
 
+  // ---- operating the system: alerts, integrity, readiness
+  route({ method: 'GET', path: '/v1/ops/alerts', summary: 'Active alerts, and the most recent resolved ones', roles: [...STAFF] }, async (_req, _b, p) => {
+    requireRole2(p, STAFF);
+    const rows = await withTransaction(db, async (tx) => ({
+      active: (await tx.query("SELECT key, severity, title, detail, runbook, first_seen, last_seen FROM alert_event WHERE resolved_at IS NULL ORDER BY (severity = 'critical') DESC, first_seen")).rows,
+      recent: (await tx.query('SELECT key, severity, title, runbook, first_seen, resolved_at FROM alert_event WHERE resolved_at IS NOT NULL ORDER BY resolved_at DESC LIMIT 30')).rows }), { kind: 'staff' });
+    return { data: rows };
+  });
+  route({ method: 'POST', path: '/v1/ops/alerts/refresh', summary: 'Evaluate the alert rules now', roles: ['mnada_operations', 'administrator'], write: true }, async (req) => {
+    idemKey(req);
+    return { data: await syncAlerts(db, deps.notifier ?? new LogNotifier(), new Date(), deps.thresholds ?? DEFAULT_THRESHOLDS) };
+  });
+  route({ method: 'GET', path: '/v1/ops/integrity', summary: 'The latest integrity check', roles: [...STAFF] }, async (_req, _b, p) => {
+    requireRole2(p, STAFF);
+    return { data: (await withTransaction(db, (tx) => tx.query('SELECT at, ok, checks, duration_ms FROM integrity_run ORDER BY at DESC LIMIT 1'), { kind: 'staff' })).rows[0] ?? null };
+  });
+  route({ method: 'POST', path: '/v1/ops/integrity/run', summary: 'Run the integrity check now', roles: ['mnada_operations', 'administrator'], write: true }, async (req) => {
+    idemKey(req);
+    const r = await runIntegrity(db); await recordIntegrity(db, r);
+    return { data: r };
+  });
+  route({ method: 'GET', path: '/v1/ops/readiness', summary: 'The go-live checklist, computed from facts', roles: [...STAFF] }, async (_req, _b, p) => {
+    requireRole2(p, STAFF);
+    return { data: await readinessReport(db, { alertNotifierConfigured: !!deps.notifier && !(deps.notifier instanceof LogNotifier), mode: deps.mode }) };
+  });
+  route({ method: 'GET', path: '/v1/admin/evidence', summary: 'Recorded go-live evidence (references and hashes, never the documents)', roles: ['administrator'] }, async (_req, _b, p) => {
+    requireRole2(p, ['administrator']);
+    return { data: { items: (await withTransaction(db, (tx) => tx.query('SELECT id, kind, scope, reference, sha256, signer, valid_until, entered_by, confirmed_by FROM readiness_evidence ORDER BY created_at DESC LIMIT 200'), { kind: 'staff' })).rows } };
+  });
+  route({ method: 'POST', path: '/v1/admin/evidence', summary: 'Record where a signed document is kept (step 1 of 2)', roles: ['administrator'], write: true,
+    body: z.object({ kind: z.enum(['legal_opinion', 'partner_agreement', 'signoff_legal', 'signoff_compliance', 'signoff_technical', 'pentest_report', 'data_location_decision', 'screening_provider_decision', 'incident_contacts']),
+      scope: z.string().max(100).optional(), reference: z.string().min(3).max(500), sha256: z.string().regex(/^[0-9a-f]{64}$/), summary: z.string().max(500).optional(), signer: z.string().min(1).max(200), validUntil: z.iso.date().optional() }) },
+  async (req, body, p) => { idemKey(req); return { status: 201, data: { id: await enterEvidence(db, p, body), status: 'awaiting_confirmation' } }; });
+  route({ method: 'POST', path: '/v1/admin/evidence/:id/confirm', summary: 'Confirm recorded evidence (step 2 of 2, a different administrator)', roles: ['administrator'], write: true },
+  async (req, _b, p) => { idemKey(req); await confirmEvidence(db, p, id.parse(req.params).id); return { data: { status: 'confirmed' } }; });
+  if (deps.settlement) {
+    const sd3 = deps.settlement;
+    route({ method: 'POST', path: '/v1/ops/payments/:id/declare-payout-failed', summary: 'Declare an unknown payout failed, with written evidence that the partner did not pay it (leads to a refund)', roles: ['mnada_operations'], write: true,
+      body: z.object({ evidence: z.string().min(10).max(1000) }) },
+    async (req, body, p) => { idemKey(req); await opsDeclareUnknownPayoutFailed(sd3, p, id.parse(req.params).id, body.evidence); return { data: { status: 'declared_failed' } }; });
+  }
+
   // Partner webhooks are authenticated by their signature, not by a user token. The raw bytes are what is signed.
   if (deps.settlement) {
     const settlement = deps.settlement;
     void app.register(async (hooks) => {
+      hooks.removeContentTypeParser('application/json');   // this route needs the exact bytes the partner signed, not parsed JSON
       hooks.addContentTypeParser('application/json', { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
       hooks.post('/v1/webhooks/:adapter', async (req, reply) => {
         const adapter = z.object({ adapter: z.string().regex(/^[a-z0-9-]{1,64}$/) }).parse(req.params).adapter;

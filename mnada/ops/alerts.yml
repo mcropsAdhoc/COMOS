@@ -1,0 +1,43 @@
+# Prometheus rules for infrastructure-level signals. The application raises its own business alerts (GET /v1/ops/alerts, notified by the worker);
+# these catch the cases where the application itself cannot, such as the process being down or the worker not running.
+groups:
+  - name: mnada
+    rules:
+      - alert: MnadaApiDown
+        expr: up{job="mnada-api"} == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations: { summary: "API unreachable", runbook: "docs/runbooks/stuck-payment.md" }
+      - alert: MnadaIntegrityFailed
+        expr: mnada_integrity_last_ok == 0
+        labels: { severity: critical }
+        annotations: { summary: "Integrity check failed", runbook: "docs/runbooks/integrity-failure.md" }
+      - alert: MnadaIntegrityNotRunning
+        expr: mnada_integrity_last_run_age_seconds > 7200
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: "Integrity check has not run for 2 hours", runbook: "docs/runbooks/integrity-failure.md" }
+      - alert: MnadaOutboxBacklog
+        expr: mnada_outbox_oldest_pending_seconds > 300
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "Worker is not keeping up or is down", runbook: "docs/runbooks/outbox.md" }
+      - alert: MnadaOutboxDead
+        expr: mnada_outbox_dead > 0
+        labels: { severity: critical }
+        annotations: { summary: "Messages gave up after retries", runbook: "docs/runbooks/outbox.md" }
+      - alert: MnadaServerErrors
+        expr: sum(rate(mnada_http_requests_total{status=~"5.."}[5m])) / sum(rate(mnada_http_requests_total[5m])) > 0.02
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "More than 2% of requests fail" }
+      - alert: MnadaDeadlockRetriesHigh
+        expr: rate(mnada_db_transaction_retries_total[5m]) > 1
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: "Database transactions are retrying often (lock contention)" }
+      - alert: MnadaAlertsOpen
+        expr: mnada_alerts_active{severity="critical"} > 0
+        for: 1m
+        labels: { severity: critical }
+        annotations: { summary: "A critical business alert is open; see GET /v1/ops/alerts" }

@@ -20,7 +20,11 @@
     "test": "vitest run",
     "check": "npm run lint && npm run typecheck && npm test",
     "e2e": "vitest run --config vitest.e2e.config.ts",
-    "build:web": "npm run build -w @mnada/web"
+    "build:web": "npm run build -w @mnada/web",
+    "backup": "tsx apps/api/src/ops/drill-cli.ts backup",
+    "restore-drill": "tsx apps/api/src/ops/drill-cli.ts drill",
+    "load": "vitest run --config vitest.load.config.ts",
+    "rehearse": "REHEARSAL_LOG=1 vitest run apps/api/src/ops/rehearsal.db.test.ts"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

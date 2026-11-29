@@ -1,0 +1,61 @@
+{
+  "ranAt": "2026-11-29T12:35:09.981Z",
+  "what": "simulated partners, one process, local Postgres: a regression guard and a bottleneck finder, NOT a capacity statement for production",
+  "machine": {
+    "cpus": 4,
+    "model": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+    "memGB": 16,
+    "platform": "linux x64",
+    "node": "v22.23.5"
+  },
+  "load": {
+    "organisations": 40,
+    "payments": 1500,
+    "concurrentCustomers": 50,
+    "wallSeconds": 65.3,
+    "paymentsPerSecond": 23
+  },
+  "apiLatencyMs": {
+    "create": {
+      "n": 1500,
+      "p50": 19,
+      "p95": 49,
+      "p99": 282,
+      "max": 315
+    },
+    "submit": {
+      "n": 1500,
+      "p50": 17,
+      "p95": 49,
+      "p99": 157,
+      "max": 258
+    },
+    "poll": {
+      "n": 32518,
+      "p50": 6,
+      "p95": 21,
+      "p99": 37,
+      "max": 131
+    },
+    "approve": {
+      "n": 1500,
+      "p50": 17,
+      "p95": 43,
+      "p99": 62,
+      "max": 88
+    }
+  },
+  "transactionsRetriedAfterDeadlock": "0 (each retried automatically and succeeded)",
+  "submitToPaidMs": {
+    "n": 1500,
+    "p50": 2106,
+    "p95": 2964,
+    "p99": 3290,
+    "max": 3843
+  },
+  "integrity": {
+    "ok": true,
+    "checks": 11,
+    "ms": 410
+  }
+}

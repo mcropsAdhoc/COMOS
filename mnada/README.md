@@ -141,3 +141,11 @@ M0 demo:
 ## Gaps that need people, not code
 
 Everything in plan §13: partners, licences, legal opinion, hosting location, screening providers, sign-off.
+
+## What M6 adds (pilot readiness)
+Scoped database logins, rate limits and hardening, metrics and alerts with runbooks, hourly integrity checks, backups with a restore drill,
+a load test, a rehearsed unknown-payout runbook, a partner conformance suite, a threat model and pentest brief, and a readiness report.
+See `docs/decisions/0008-m6-pilot-readiness.md`, `docs/observability.md`, `docs/runbooks/`, `docs/security/`, `docs/partners/onboarding.md`.
+
+**This build cannot be ready for live money.** No real partner adapter exists, and the legal opinion, partner agreements, independent
+pentest and go-live sign-offs are people's work and are still open. The readiness report says so by design.

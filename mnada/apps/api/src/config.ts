@@ -8,11 +8,21 @@ const schema = z.object({
   MNADA_MODE: z.enum(['simulator', 'testnet']).default('simulator'),
   PORT: z.coerce.number().int().min(1).max(65535).default(3000),
   DATABASE_URL: z.string().min(1),
+  /** Separate logins for tenant and staff transactions. Required outside plain simulator mode. */
+  DATABASE_URL_TENANT: z.string().min(1).optional(),
+  DATABASE_URL_STAFF: z.string().min(1).optional(),
   OIDC_ISSUER: z.string().url(),
   OIDC_AUDIENCE: z.string().min(1),
   OIDC_JWKS_URI: z.string().url(),
   /** Dev-only local key (base64, 32 bytes). Production uses a managed key service (plan §9). */
   FIELD_ENCRYPTION_KEY: z.string().min(1).optional(),
+  /** Lets a metrics scraper read /metrics. Leave unset and the endpoint does not exist. */
+  METRICS_TOKEN: z.string().min(24).optional(),
+  /** Where alerts are posted (a pager or chat bridge you control). Without it alerts only reach the log, which wakes nobody. */
+  ALERT_WEBHOOK_URL: z.string().url().optional(),
+  ALERT_WEBHOOK_SECRET: z.string().min(16).optional(),
+  /** Set only when a trusted proxy sets X-Forwarded-For. */
+  TRUST_PROXY: z.enum(['true', 'false']).default('false'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 });
 
@@ -23,6 +33,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (!parsed.success) {
     const issues = parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ');
     throw new Error(`invalid configuration: ${issues}`);
+  }
+  // A testnet is the nearest thing to production this system is allowed to be: it never runs on one all-powerful database login.
+  if (parsed.data.MNADA_MODE === 'testnet' && (!parsed.data.DATABASE_URL_TENANT || !parsed.data.DATABASE_URL_STAFF)) {
+    throw new Error('invalid configuration: testnet mode requires DATABASE_URL_TENANT and DATABASE_URL_STAFF (separate database logins)');
   }
   return parsed.data;
 }

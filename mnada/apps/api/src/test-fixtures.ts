@@ -36,9 +36,9 @@ export interface World {
 export async function seedOnce(db: pg.Pool): Promise<void> { await applySeed(db); }
 
 /** A verified, screened organisation with a maker, an approver (both with limits), and a cleared beneficiary. */
-export async function makeWorld(db: pg.Pool, opts: { verify?: boolean; country?: string } = {}): Promise<World> {
+export async function makeWorld(db: pg.Pool, opts: { verify?: boolean; country?: string; keys?: ReturnType<typeof testKeys> } = {}): Promise<World> {
   const screening = new ScreeningSimulator();
-  const keys = testKeys();
+  const keys = opts.keys ?? testKeys();
   const org = await createOrganisation(db, ops, { legalName: uniq('Acme Trading Ltd'), country: opts.country ?? 'UG', registrationNumber: uniq('REG') });
   const limits = (['UGX', 'KES'] as CurrencyCode[]).map((currency) => ({ amount: 10n ** 12n, currency }));
   const makerId = uniq('maker'); const approverId = uniq('approver');

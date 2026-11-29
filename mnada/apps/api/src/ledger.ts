@@ -50,6 +50,11 @@ export async function postJournal(tx: Queryable, input: PostJournalInput): Promi
     if (entriesHash(stored) !== entriesHash(input.entries)) throw new JournalKeyConflictError(input.idempotencyKey);
     return { id: existing.rows[0].id, replayed: true };
   }
+  // Lock order, always: pools, then balance rows sorted by account. Two journals touching the same accounts can then never wait on each other
+  // in opposite orders, and the commit-time pool check finds its lock already held.
+  const accountIds = [...new Set(input.entries.map((e) => e.accountId))].sort();
+  await tx.query('SELECT 1 FROM pool_account WHERE ledger_account_id = ANY($1::uuid[]) ORDER BY id FOR UPDATE', [accountIds]);
+  await tx.query('SELECT 1 FROM ledger_balance WHERE account_id = ANY($1::uuid[]) ORDER BY account_id FOR UPDATE', [accountIds]);
   const j = await tx.query<{ id: string }>(
     `INSERT INTO journal (idempotency_key, description, payment_id, reverses_journal_id, created_by)
      VALUES ($1,$2,$3,$4,$5) RETURNING id`,
@@ -156,9 +161,10 @@ export async function reserve(tx: Queryable, poolId: string, paymentId: string, 
 
 /** Release on failure or expiry. Releasing a released reservation is a no-op; a consumed one cannot be released. */
 export async function releaseReservation(tx: Queryable, reservationId: string, reason: string): Promise<void> {
-  const r = await tx.query<{ state: string }>('SELECT state FROM reservation WHERE id=$1 FOR UPDATE', [reservationId]);
+  const r = await tx.query<{ state: string; pool_id: string }>('SELECT state, pool_id FROM reservation WHERE id=$1 FOR UPDATE', [reservationId]);
   const state = r.rows[0]?.state;
   if (!state) throw new LedgerError(`reservation ${reservationId} not found`);
+  await tx.query('SELECT 1 FROM pool_account WHERE id=$1 FOR UPDATE', [r.rows[0]!.pool_id]);   // reservation, then pool, then audit: the same order as everything else
   if (state === 'released') return;
   if (state === 'consumed') throw new LedgerError('a consumed reservation cannot be released');
   await tx.query("UPDATE reservation SET state='released' WHERE id=$1", [reservationId]);

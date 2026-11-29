@@ -388,15 +388,25 @@ describe.skipIf(!TEST_DB_URL)('M3: quotes, pools and local settlement (Uganda ->
       await healthyBooks();
     });
     it('a compliance hit during screening holds the payment before any quote exists', async () => {
-      const c = ctx(); c.d.screening = new ScreeningSimulator(); (c.d.screening as ScreeningSimulator).forceNext('clear', 'hit');
+      const c = ctx({ rescreenAfterSeconds: 0 }); c.d.screening = new ScreeningSimulator(); (c.d.screening as ScreeningSimulator).forceNext('clear', 'hit');   // always ask, never reuse a recent answer
       const p = await create(); await submit(p);
       const r = await advanceUntilStable(c.d, p.id);
       expect(r.state).toBe('ON_HOLD'); expect(await exceptions(p.id)).toContain('screening_hit');
       expect((await getPayment(db, p.id)).quoteId).toBeNull();
       await db.query("INSERT INTO screening_result (subject_type, subject_id, provider, outcome, reviewed_by) VALUES ('beneficiary',$1,'manual','clear','compliance-1')", [w.beneficiaryId]);
     });
+    it('a recent clear screening is reused instead of asked again; a stale one is asked afresh', async () => {
+      const c = ctx(); const s = new ScreeningSimulator(); c.d.screening = s;
+      const p = await create(); await submit(p); await advance(c.d, p.id);                      // SUBMITTED -> SCREENING
+      await advance(c.d, p.id); const first = s.callCount;                                      // screens both parties (or reuses the world's recent result), then quotes
+      const p2 = await create(); await submit(p2); await advance(c.d, p2.id); await advance(c.d, p2.id);
+      expect(s.callCount).toBe(first);                                                          // the same organisation and recipient were cleared moments ago: no new call
+      const c2 = ctx({ rescreenAfterSeconds: 0 }); const s2 = new ScreeningSimulator(); c2.d.screening = s2;
+      const p3 = await create(); await submit(p3); await advance(c2.d, p3.id); await advance(c2.d, p3.id);
+      expect(s2.callCount).toBe(2);                                                             // window of zero: both parties asked again
+    });
     it('a screening provider that gives no answer blocks quoting instead of passing', async () => {
-      const c = ctx(); const s = new ScreeningSimulator(); s.forceNext('timeout'); c.d.screening = s;
+      const c = ctx({ rescreenAfterSeconds: 0 }); const s = new ScreeningSimulator(); s.forceNext('timeout'); c.d.screening = s;
       const p = await create(); await submit(p);
       await advance(c.d, p.id);
       const r = await advance(c.d, p.id);

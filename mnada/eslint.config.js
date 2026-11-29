@@ -25,4 +25,13 @@ export default tseslint.config(
       '@typescript-eslint/no-floating-promises': 'off',
     },
   },
+  {
+    // Files that do arithmetic on time, rates and statistics, never on money (no amounts pass through them).
+    // Money files keep every rule. A new file added here needs a reason in review.
+    files: [
+      'apps/api/src/alerts.ts', 'apps/api/src/metrics.ts', 'apps/api/src/rate-limit.ts', 'apps/api/src/rate-limit.test.ts',
+      'apps/api/src/ops-observability.db.test.ts', 'apps/api/src/ops/backup.db.test.ts', 'tests/load/payments.load.test.ts',
+    ],
+    rules: { 'no-restricted-syntax': 'off' },
+  },
 );

@@ -22,6 +22,8 @@ export interface SettlementDeps {
   fieldKeys: KeyProvider;
   clock?: () => Date;
   quoteTtlSeconds?: number;
+  /** A clear screening result younger than this is reused instead of asking the provider again (default 600). */
+  rescreenAfterSeconds?: number;
   reservationTtlSeconds?: number;
   maxRateAgeSeconds?: number;
   /** A residual transfer is parked for review if the currency moves more than this since netting (default 100 bps). */
@@ -168,9 +170,14 @@ async function expire(d: SettlementDeps, id: string, from: PaymentState): Promis
 async function stepScreening(d: SettlementDeps, p: PaymentView, t: Date): Promise<AdvanceResult> {
   const org = (await d.db.query<{ legal_name: string; country: string }>('SELECT legal_name, country FROM organisation WHERE id=$1', [p.organisationId])).rows[0]!;
   const ben = (await d.db.query<{ name: string; country: string }>('SELECT name, country FROM beneficiary WHERE id=$1', [p.beneficiaryId])).rows[0]!;
+  // A clear result from the last few minutes is still true: asking again on every pass (while a quote waits for FX or liquidity) would only
+  // write the same answer over and over. Anything that is not clear, or is older than the window, is asked afresh.
+  const recent = async (type: 'organisation' | 'beneficiary', id: string): Promise<boolean> => (await d.db.query(
+    `SELECT 1 FROM screening_result WHERE subject_type = $1 AND subject_id = $2 AND outcome = 'clear' AND provider <> 'ai_risk' AND created_at > $3::timestamptz - make_interval(secs => $4)
+       AND NOT EXISTS (SELECT 1 FROM screening_result s2 WHERE s2.subject_type = $1 AND s2.subject_id = $2 AND s2.created_at > screening_result.created_at) LIMIT 1`, [type, id, t, d.rescreenAfterSeconds ?? 600])).rowCount === 1;
   const outcomes = [
-    await screenSubject(d.db, d.screening, { subjectType: 'organisation', subjectId: p.organisationId, name: org.legal_name, country: org.country.trim() }),
-    await screenSubject(d.db, d.screening, { subjectType: 'beneficiary', subjectId: p.beneficiaryId!, name: ben.name, country: ben.country.trim() }),
+    (await recent('organisation', p.organisationId)) ? 'clear' as const : await screenSubject(d.db, d.screening, { subjectType: 'organisation', subjectId: p.organisationId, name: org.legal_name, country: org.country.trim() }),
+    (await recent('beneficiary', p.beneficiaryId!)) ? 'clear' as const : await screenSubject(d.db, d.screening, { subjectType: 'beneficiary', subjectId: p.beneficiaryId!, name: ben.name, country: ben.country.trim() }),
   ];
   const bad = outcomes.find((o) => o === 'hit' || o === 'review');
   if (bad) {
@@ -224,11 +231,13 @@ async function callCollection(d: SettlementDeps, paymentId: string): Promise<voi
  * what the payment does next depends on amount and timing. Idempotent per transfer.
  */
 async function onFundsReceived(tx: pg.PoolClient, d: SettlementDeps, adapterKey: string, externalRef: string, amount: Money, at: Date): Promise<void> {
-  const tr = (await tx.query(`SELECT ${TCOLS}, payment_id FROM rail_transfer WHERE adapter_key=$1 AND external_ref=$2 AND kind='collection' FOR UPDATE`, [adapterKey, externalRef])).rows[0];
-  if (!tr) throw new DeferredError('unknown collection reference');
-  if (tr.state === 'succeeded') return; // duplicate delivery
-  const paymentId = tr.payment_id as string;
+  // Lock order: the payment first, then its transfer. Find the transfer without locking it, to learn which payment to lock.
+  const found = (await tx.query<{ payment_id: string }>("SELECT payment_id FROM rail_transfer WHERE adapter_key=$1 AND external_ref=$2 AND kind='collection'", [adapterKey, externalRef])).rows[0];
+  if (!found) throw new DeferredError('unknown collection reference');
+  const paymentId = found.payment_id;
   const lock = await tx.query<{ state: PaymentState }>('SELECT state FROM payment WHERE id=$1 FOR UPDATE', [paymentId]);
+  const tr = (await tx.query(`SELECT ${TCOLS}, payment_id FROM rail_transfer WHERE adapter_key=$1 AND external_ref=$2 AND kind='collection' FOR UPDATE`, [adapterKey, externalRef])).rows[0]!;
+  if (tr.state === 'succeeded') return; // duplicate delivery
   const p = await getPayment(tx, paymentId);
   const q = await quoteOf(tx, p);
   const accts = await currencyAccounts(tx, amount.currency);
@@ -353,16 +362,18 @@ async function callPayout(d: SettlementDeps, paymentId: string): Promise<void> {
   try { res = await d.adapters.payout(tr.adapterKey).instruct(req, tr.idempotencyKey); }
   catch (e) {
     await withTransaction(d.db, async (tx) => {
+      const held = await lockIn(tx, paymentId, 'PAYOUT_INSTRUCTED');           // payment first, then its transfer
       await tx.query('UPDATE rail_transfer SET attempts = attempts + 1, last_error = $2 WHERE id = $1', [tr.id, e instanceof Error ? e.message : 'error']);
-      if (await lockIn(tx, paymentId, 'PAYOUT_INSTRUCTED')) await sysTransition(tx, d, paymentId, 'PAYOUT_UNKNOWN', 'no answer from partner');
+      if (held) await sysTransition(tx, d, paymentId, 'PAYOUT_UNKNOWN', 'no answer from partner');
     });
     await resolvePayout(d, paymentId);
     return;
   }
   if (res.kind === 'rejected') {
     await withTransaction(d.db, async (tx) => {
+      const held = await lockIn(tx, paymentId, 'PAYOUT_INSTRUCTED');
       await tx.query("UPDATE rail_transfer SET state='failed', attempts=attempts+1, last_error=$2 WHERE id=$1", [tr.id, res.reason]);
-      if (await lockIn(tx, paymentId, 'PAYOUT_INSTRUCTED')) await sysTransition(tx, d, paymentId, 'PAYOUT_FAILED', 'partner rejected the payout');
+      if (held) await sysTransition(tx, d, paymentId, 'PAYOUT_FAILED', 'partner rejected the payout');
     });
     return;
   }
@@ -478,30 +489,32 @@ export async function handleWebhook(d: SettlementDeps, adapterKey: string, heade
      ON CONFLICT (adapter_key, event_id) DO UPDATE SET deliveries = webhook_event.deliveries + 1 RETURNING processed_at`,
     [adapterKey, ev.eventId, JSON.stringify(serialiseEvent(ev))]);
   if (stored.rows[0]!.processed_at) return { status: 'duplicate' };
-  return (await applyStoredEvent(d, adapterKey, ev)) ? { status: 'applied' } : { status: 'deferred' };
+  const r = await applyStoredEvent(d, adapterKey, ev);
+  return { status: r === 'applied' ? 'applied' : r === 'duplicate' ? 'duplicate' : 'deferred' };
 }
 
 const serialiseEvent = (e: WebhookEvent) => ({ ...e, occurredAt: e.occurredAt.toISOString(), amount: e.amount ? { amount: e.amount.amount.toString(), currency: e.amount.currency } : null });
 const parseEvent = (j: ReturnType<typeof serialiseEvent>): WebhookEvent => ({ eventId: j.eventId, type: j.type, externalRef: j.externalRef, occurredAt: new Date(j.occurredAt), sequence: j.sequence, ...(j.amount ? { amount: money(BigInt(j.amount.amount), j.amount.currency) } : {}) });
 
-async function applyStoredEvent(d: SettlementDeps, adapterKey: string, ev: WebhookEvent): Promise<boolean> {
+async function applyStoredEvent(d: SettlementDeps, adapterKey: string, ev: WebhookEvent): Promise<'applied' | 'duplicate' | 'deferred'> {
   try {
-    await withTransaction(d.db, async (tx) => {
+    return await withTransaction(d.db, async (tx): Promise<'applied' | 'duplicate'> => {
       const lockRow = await tx.query<{ processed_at: Date | null }>('SELECT processed_at FROM webhook_event WHERE adapter_key=$1 AND event_id=$2 FOR UPDATE', [adapterKey, ev.eventId]);
-      if (lockRow.rows[0]?.processed_at) return;
+      // Concurrent deliveries of the same event queue up on this row lock; the ones that lose the race find it already done.
+      if (lockRow.rows[0]?.processed_at) return 'duplicate';
       if (ev.type === 'collection.received') {
         if (!ev.amount) throw new Error('collection event without an amount');
         await onFundsReceived(tx, d, adapterKey, ev.externalRef, ev.amount, ev.occurredAt);
       } else {
         const kind = ev.type === 'refund.succeeded' ? 'refund' : 'payout';
-        const row = (await tx.query(`SELECT ${TCOLS}, payment_id FROM rail_transfer WHERE adapter_key=$1 AND external_ref=$2 AND kind=$3 FOR UPDATE`, [adapterKey, ev.externalRef, kind])).rows[0];
+        const row = (await tx.query(`SELECT ${TCOLS}, payment_id FROM rail_transfer WHERE adapter_key=$1 AND external_ref=$2 AND kind=$3`, [adapterKey, ev.externalRef, kind])).rows[0];   // not locked here: the payment lock (taken first, below) serialises everything about it
         if (!row) {
           // A netting residual transfer between partners is not a payment's transfer. Its webhook is only a hint that it
           // has moved: finality (and the amount the sender was debited) comes from asking the partner (resolveResidual).
           const residual = await tx.query("SELECT 1 FROM settlement_transfer WHERE debtor_adapter=$1 AND external_ref=$2", [adapterKey, ev.externalRef]);
           if (!residual.rowCount) throw new DeferredError('transfer not recorded yet');
           await tx.query('UPDATE webhook_event SET processed_at = now() WHERE adapter_key=$1 AND event_id=$2', [adapterKey, ev.eventId]);
-          return;
+          return 'applied';
         }
         const tr = toTransfer(row); const paymentId = row.payment_id as string;
         if (tr.state === 'succeeded' || tr.state === 'failed') {
@@ -515,10 +528,10 @@ async function applyStoredEvent(d: SettlementDeps, adapterKey: string, ev: Webho
         }
       }
       await tx.query('UPDATE webhook_event SET processed_at = now() WHERE adapter_key=$1 AND event_id=$2', [adapterKey, ev.eventId]);
+      return 'applied';
     });
-    return true;
   } catch (e) {
-    if (e instanceof DeferredError) return false;
+    if (e instanceof DeferredError) return 'deferred';
     throw e;
   }
 }
@@ -541,7 +554,7 @@ export async function sweep(d: SettlementDeps, opts: { only?: readonly string[] 
   // 1. Apply webhooks that arrived before we were ready for them.
   let webhooksApplied = 0;
   const pending = await d.db.query<{ adapter_key: string; payload: ReturnType<typeof serialiseEvent> }>('SELECT adapter_key, payload FROM webhook_event WHERE processed_at IS NULL ORDER BY received_at');
-  for (const row of pending.rows) if (await applyStoredEvent(d, row.adapter_key, parseEvent(row.payload))) webhooksApplied++;
+  for (const row of pending.rows) if ((await applyStoredEvent(d, row.adapter_key, parseEvent(row.payload))) === 'applied') webhooksApplied++;
   // 2. Release reservations that lapsed unused. Never one that backs a payout already in flight.
   const lapsed = await d.db.query<{ id: string }>(
     `SELECT r.id FROM reservation r JOIN payment p ON p.id = r.payment_id
@@ -549,7 +562,8 @@ export async function sweep(d: SettlementDeps, opts: { only?: readonly string[] 
         AND ($2::uuid[] IS NULL OR p.id = ANY($2::uuid[]))`, [t, only]);
   for (const r of lapsed.rows) await withTransaction(d.db, (tx) => releaseReservation(tx, r.id, 'expired'));
   // 3. Drive every in-flight payment one step. Payments waiting for liquidity are served in the order they were funded.
-  const due = await d.db.query<{ id: string }>('SELECT id FROM payment WHERE state = ANY($1) AND ($2::uuid[] IS NULL OR id = ANY($2::uuid[])) ORDER BY COALESCE(funded_at, created_at), id', [ACTIVE, only]);
+  // Payments the outbox moved moments ago are left to it; the sweep is for what has been quiet.
+  const due = await d.db.query<{ id: string }>('SELECT id FROM payment WHERE state = ANY($1) AND ($2::uuid[] IS NULL OR id = ANY($2::uuid[])) AND ($2::uuid[] IS NOT NULL OR updated_at < $3::timestamptz - interval \'3 seconds\') ORDER BY COALESCE(funded_at, created_at), id', [ACTIVE, only, t]);
   let advanced = 0;
   for (const row of due.rows) { const r = await advance(d, row.id).catch(() => null); if (r?.progressed) advanced++; }
   // 4. Move netting residuals along (plan, instruct, resolve). Never part of a customer payment's path.
@@ -565,13 +579,20 @@ export async function sweep(d: SettlementDeps, opts: { only?: readonly string[] 
  */
 export async function opsDeclareUnknownPayoutFailed(d: SettlementDeps, p: Principal, paymentId: string, evidence: string): Promise<void> {
   requireRole(p, 'mnada_operations');
-  if (evidence.trim().length < 10) throw new Error('written evidence is required');
+  if (evidence.trim().length < 10) throw Object.assign(new Error('written evidence is required'), { statusCode: 400 });
+  // Declaring a payout failed sends the customer's money back. Do it only if the partner itself, asked again right now, says it did not pay:
+  // a tired person with a wrong belief must not be able to refund money that has in fact been paid out.
+  const tr = await getTransfer(d.db, paymentId, 'payout');
+  if (!tr) throw Object.assign(new Error('this payment has no payout'), { statusCode: 409 });
+  if (tr.state === 'amount_mismatch') throw Object.assign(new Error('the partner reported paying a different amount: money has moved. Do not declare this failed; settle it with the partner and compliance'), { statusCode: 409 });
+  const st = await safeStatus(d, 'payout', tr);
+  if (st.kind === 'succeeded') throw Object.assign(new Error('the partner now reports this payout as PAID: it cannot be declared failed'), { statusCode: 409 });
+  if (st.kind === 'pending') throw Object.assign(new Error('the partner reports this payout as still in progress: wait for its result'), { statusCode: 409 });
   await withTransaction(d.db, async (tx) => {
-    if (!(await lockIn(tx, paymentId, 'PAYOUT_UNKNOWN'))) throw new Error('payment is not in PAYOUT_UNKNOWN');
-    const tr = (await getTransfer(tx, paymentId, 'payout'))!;
+    if (!(await lockIn(tx, paymentId, 'PAYOUT_UNKNOWN'))) throw Object.assign(new Error('payment is not in PAYOUT_UNKNOWN'), { statusCode: 409 });
     await tx.query("UPDATE rail_transfer SET state='failed', last_error=$2 WHERE id=$1 AND state NOT IN ('succeeded','failed')", [tr.id, 'declared failed by operations']);
     await applyTransition(tx, { paymentId, to: 'PAYOUT_FAILED', actor: { id: p.userId, role: 'mnada_operations' }, idempotencyKey: key('ops', paymentId, 'failed'), reason: evidence, now: now(d) });
-    await appendAudit(tx, { actorId: p.userId, actorRole: 'mnada_operations', action: 'payout.declared_failed', entityType: 'payment', entityId: paymentId, payload: { evidence } });
+    await appendAudit(tx, { actorId: p.userId, actorRole: 'mnada_operations', action: 'payout.declared_failed', entityType: 'payment', entityId: paymentId, payload: { evidence, partnerStatus: st.kind } });
   });
 }
 

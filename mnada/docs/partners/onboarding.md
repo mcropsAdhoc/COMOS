@@ -1,0 +1,17 @@
+# Partner onboarding guide
+
+**Honest status: no real partner adapter exists.** The interfaces (`PayoutAdapter`, `CollectionAdapter` in `packages/adapters`) and simulators are real; a real adapter requires the partner's API specification, sandbox and signed agreement, none of which are in this repo. We do not guess partner APIs (build-plan rule).
+
+## Steps
+1. **Legal first.** Agreement signed; licence and regulator approvals recorded (admin, two-person); written legal opinion on file for the corridor.
+2. **Obtain** the API spec, sandbox credentials, webhook signing scheme, status-by-reference endpoint, statement format, rate limits, and support contacts.
+3. **Check the must-haves** (a partner missing any of these cannot be integrated safely):
+   - idempotent instruction by a client-supplied key
+   - lookup of a payout by that key ("did you do this?")
+   - signed webhooks with stable event ids
+   - statements to the smallest unit, matching status amounts
+4. **Write the adapter** implementing the interface; secrets via configuration, never in the repo.
+5. **Run the conformance suite** against the partner's sandbox: implement a `ConformanceSubject` driver (see `apps/api/src/conformance.ts` and how `conformance.test.ts` drives the simulator). Every check must pass, including the two lost-response checks. A sandbox that cannot simulate a lost response cannot prove the most important behaviour; negotiate that or do not go live.
+6. Record the result (`adapter_conformance` table via readiness evidence) and attach the partner agreement and legal opinion as evidence.
+7. **Pilot** with tiny, pre-agreed amounts and the unknown-payout runbook rehearsed with that partner.
+8. Go-live needs three distinct written sign-offs (readiness gate). This build can never report itself ready: live mode does not exist (R8).

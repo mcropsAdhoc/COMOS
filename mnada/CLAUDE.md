@@ -28,6 +28,9 @@ Run from the `mnada/` directory.
 - `npm run worker -w @mnada/api` — run the outbox worker (needs DATABASE_URL + auth env)
 - `npm run e2e` — builds the portal and drives it in Chromium with every service running in one process (needs TEST_DATABASE_URL)
 - `npm run build:web` — production build of the portal
+- `npm run load` — load test (real HTTP + worker, concurrent orgs, duplicate storms); writes docs/load/last-run.json
+- `npm run rehearse` — rehearse the unknown-payout runbook; writes a log under docs/runbooks/rehearsals/
+- `npm run backup` / `npm run restore-drill` — backup, then restore into a scratch database and verify
 - `npm test` — Vitest; database tests run only when TEST_DATABASE_URL is set
 - `npm run check` — lint + typecheck + test (what CI runs)
 
@@ -58,3 +61,5 @@ Run from the `mnada/` directory.
 - `packages/shared` holds `Money`, the currency table and redaction helpers.
 - `apps/api` holds config, auth skeleton, audit log, migration runner and the Fastify app.
 - `MNADA_MODE` may only be `simulator` or `testnet` (R8). The API refuses to start otherwise.
+- M6: lock order is payment, reservation, pool, balance rows (sorted), audit; `withTransaction` retries deadlocks. Partner adapters must pass
+  `conformance.ts`. `GET /v1/ops/readiness` must never say ready: live mode does not exist (R8). Runbooks in docs/runbooks, alerts link to them.

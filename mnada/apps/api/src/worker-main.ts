@@ -4,6 +4,9 @@ import { LocalKeyProvider } from './crypto.js';
 import { createPool } from './db.js';
 import { processBatch, type Handler } from './outbox.js';
 import { runNetting } from './netting.js';
+import { syncAlerts } from './alerts.js';
+import { recordIntegrity, runIntegrity } from './integrity.js';
+import { LogNotifier, WebhookNotifier } from './notifier.js';
 import { advance, sweep, type SettlementDeps } from './settlement.js';
 import { reconcileStatements } from './statements.js';
 
@@ -26,12 +29,16 @@ const every = (name: string, fallback: number) => Number(process.env[name] ?? fa
 const NETTING_EVERY = every('NETTING_EVERY_SECONDS', 3600);       // the netting window: configurable
 const RECONCILE_EVERY = every('RECONCILE_EVERY_SECONDS', 86_400); // daily, per plan §4
 
+const notifier = config.ALERT_WEBHOOK_URL ? new WebhookNotifier(config.ALERT_WEBHOOK_URL, config.ALERT_WEBHOOK_SECRET) : new LogNotifier();
+const ALERTS_EVERY = every('ALERTS_EVERY_SECONDS', 30);
+const INTEGRITY_EVERY = every('INTEGRITY_EVERY_SECONDS', 3600);
+
 let stop = false;
 process.on('SIGTERM', () => { stop = true; });
 process.on('SIGINT', () => { stop = true; });
-let lastSweep = 0; let lastNetting = Date.now(); let lastReconcile = Date.now();
+let lastAlerts = 0; let lastIntegrity = 0; let lastSweep = 0; let lastNetting = Date.now(); let lastReconcile = Date.now();
 while (!stop) {
-  const { done, failed } = await processBatch(db, handlers);
+  const { done, failed } = await processBatch(db, handlers, { concurrency: Number(process.env.WORKER_CONCURRENCY ?? 8) });
   if (Date.now() - lastSweep > 5000) { await sweep(deps); lastSweep = Date.now(); } // timers, polls, queued liquidity, expiries
   if (Date.now() - lastNetting > NETTING_EVERY) { await runNetting(deps, { actor: { id: 'worker' } }).catch((e) => console.error('netting failed', e instanceof Error ? e.message : e)); lastNetting = Date.now(); }
   if (Date.now() - lastReconcile > RECONCILE_EVERY) {
@@ -39,6 +46,9 @@ while (!stop) {
     for (const p of partners.rows) await reconcileStatements(deps, p.adapter_key, new Date(Date.now() - 2 * 86_400_000), new Date(), 'worker').catch((e) => console.error('reconciliation failed', e instanceof Error ? e.message : e));
     lastReconcile = Date.now();
   }
+  // Watching itself: what needs a person is evaluated, de-duplicated and sent here, so a stuck payment is noticed even when nobody is looking at a screen.
+  if (Date.now() - lastIntegrity > INTEGRITY_EVERY) { await runIntegrity(db).then((r) => recordIntegrity(db, r)).catch((e) => console.error('integrity check could not run', e instanceof Error ? e.message : e)); lastIntegrity = Date.now(); }
+  if (Date.now() - lastAlerts > ALERTS_EVERY) { await syncAlerts(db, notifier).catch((e) => console.error('alert evaluation failed', e instanceof Error ? e.message : e)); lastAlerts = Date.now(); }
   if (done + failed === 0) await new Promise((r) => setTimeout(r, 1000));
 }
 await db.end();

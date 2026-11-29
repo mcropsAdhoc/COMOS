@@ -51,9 +51,10 @@ export const nack = (db: Db, msg: OutboxMessage, error: string) =>
 export type Handler = (msg: OutboxMessage) => Promise<void>;
 
 /** One polling pass. Unknown topics are failed (and eventually dead-lettered), never silently dropped. */
-export async function processBatch(db: Db, handlers: Record<string, Handler>, opts?: ClaimOptions): Promise<{ done: number; failed: number }> {
+export async function processBatch(db: Db, handlers: Record<string, Handler>, opts?: ClaimOptions & { concurrency?: number }): Promise<{ done: number; failed: number }> {
+  const concurrency = Math.max(1, opts?.concurrency ?? 1);
   let done = 0, failed = 0;
-  for (const msg of await claim(db, opts)) {
+  const one = async (msg: OutboxMessage) => {
     try {
       const h = handlers[msg.topic];
       if (!h) throw new Error(`no handler for topic ${msg.topic}`);
@@ -64,6 +65,11 @@ export async function processBatch(db: Db, handlers: Record<string, Handler>, op
       await nack(db, msg, err instanceof Error ? err.message : String(err));
       failed++;
     }
-  }
+  };
+  // Concurrency 1 keeps strict order (tests, simple deployments). More runs a batch side by side: safe because every handler is
+  // idempotent and re-checks state under a row lock, so two messages for the same payment cannot do the same step twice.
+  const batch = await claim(db, { ...(opts?.limit ? { limit: opts.limit } : {}), ...(opts?.lockSeconds ? { lockSeconds: opts.lockSeconds } : {}), ...(concurrency > 1 && !opts?.limit ? { limit: concurrency * 2 } : {}) });
+  if (concurrency === 1) for (const m of batch) await one(m);
+  else for (let i = 0; i < batch.length; i += concurrency) await Promise.all(batch.slice(i, i + concurrency).map(one));
   return { done, failed };
 }
