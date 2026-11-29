@@ -16,10 +16,10 @@ export class JournalKeyConflictError extends Error {
   constructor(key: string) { super(`journal key ${key} already used with different entries`); this.name = 'JournalKeyConflictError'; }
 }
 
+/** Finds or creates an account by code. Accounts are immutable, so an existing one is read, never updated. */
 export async function createAccount(tx: Queryable, code: string, currency: CurrencyCode, kind: AccountKind): Promise<string> {
-  const r = await tx.query<{ id: string; currency: string; kind: string }>(
-    `INSERT INTO ledger_account (code, currency, kind) VALUES ($1,$2,$3)
-     ON CONFLICT (code) DO UPDATE SET code = EXCLUDED.code RETURNING id, currency, kind`, [code, currency, kind]);
+  await tx.query('INSERT INTO ledger_account (code, currency, kind) VALUES ($1,$2,$3) ON CONFLICT (code) DO NOTHING', [code, currency, kind]);
+  const r = await tx.query<{ id: string; currency: string; kind: string }>('SELECT id, currency, kind FROM ledger_account WHERE code = $1', [code]);
   const row = r.rows[0]!;
   if (row.currency.trim() !== currency || row.kind !== kind) throw new LedgerError(`account ${code} exists with a different currency or kind`);
   return row.id;
@@ -117,8 +117,9 @@ export interface Pool { id: string; ledgerAccountId: string; currency: CurrencyC
 export async function createPool(tx: Queryable, partnerRef: string, currency: CurrencyCode, minimumLevel = 0n): Promise<Pool> {
   const acct = await createAccount(tx, `pool:${partnerRef}:${currency}`, currency, 'partner_position');
   const r = await tx.query<{ id: string }>(
-    `INSERT INTO pool_account (partner_ref, currency, ledger_account_id, minimum_level) VALUES ($1,$2,$3,$4)
-     ON CONFLICT (partner_ref, currency) DO UPDATE SET partner_ref = EXCLUDED.partner_ref RETURNING id`,
+    `WITH ins AS (INSERT INTO pool_account (partner_ref, currency, ledger_account_id, minimum_level) VALUES ($1,$2,$3,$4)
+                  ON CONFLICT (partner_ref, currency) DO NOTHING RETURNING id)
+     SELECT id FROM ins UNION ALL SELECT id FROM pool_account WHERE partner_ref = $1 AND currency = $2 LIMIT 1`,
     [partnerRef, currency, acct, minimumLevel.toString()]);
   return { id: r.rows[0]!.id, ledgerAccountId: acct, currency };
 }
@@ -139,11 +140,11 @@ export async function poolBelowMinimum(tx: Queryable, poolId: string): Promise<b
 
 export interface ReservationRow { id: string; state: string; amount: bigint; replayed: boolean }
 
-/** Reserve before payout. Idempotent per (payment, pool). Locks the pool row so concurrent reservations cannot oversell. */
+/** Reserve before payout. Idempotent per (payment, pool) while a reservation is live; a released one may be replaced. Locks the pool row so concurrent reservations cannot oversell. */
 export async function reserve(tx: Queryable, poolId: string, paymentId: string, amount: bigint, expiresAt: Date): Promise<ReservationRow> {
   if (amount <= 0n) throw new LedgerError('reservation amount must be positive');
   await tx.query('SELECT 1 FROM pool_account WHERE id = $1 FOR UPDATE', [poolId]);
-  const ex = await tx.query<{ id: string; state: string; amount: string }>('SELECT id, state, amount FROM reservation WHERE pool_id=$1 AND payment_id=$2', [poolId, paymentId]);
+  const ex = await tx.query<{ id: string; state: string; amount: string }>("SELECT id, state, amount FROM reservation WHERE pool_id=$1 AND payment_id=$2 AND state IN ('active','consumed')", [poolId, paymentId]);
   if (ex.rows[0]) return { id: ex.rows[0].id, state: ex.rows[0].state, amount: BigInt(ex.rows[0].amount), replayed: true };
   const available = await poolAvailableAmount(tx, poolId);
   if (available < amount) throw new InsufficientLiquidityError(available, amount);

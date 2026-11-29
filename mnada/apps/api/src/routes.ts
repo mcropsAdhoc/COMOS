@@ -9,6 +9,10 @@ import { type Db } from './db.js';
 import type { KeyProvider } from './crypto.js';
 import { createOrganisation, setKybStatus } from './organisations.js';
 import { approvePayment, createPayment, getPaymentAs, transitionPaymentAs } from './payments.js';
+import { loadQuote } from './quotes.js';
+import { handleWebhook, type SettlementDeps } from './settlement.js';
+import { withTransaction } from './db.js';
+import { scopeFor } from './authz.js';
 
 const country = z.string().regex(/^[A-Z]{2}$/);
 const moneyBody = z.object({ amount: z.string().regex(/^\d+$/), currency: z.enum(CURRENCY_CODES as [string, ...string[]]) });
@@ -36,7 +40,7 @@ function idemKey(req: FastifyRequest): string {
   return k;
 }
 
-export interface RouteDeps { db: Db; fieldKeys: KeyProvider }
+export interface RouteDeps { db: Db; fieldKeys: KeyProvider; settlement?: SettlementDeps }
 
 export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   const { db } = deps;
@@ -95,7 +99,12 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   });
 
   route({ method: 'GET', path: '/v1/payments/:id', summary: 'Get a payment', roles: [] },
-  async (req, _b, p) => ({ data: await getPaymentAs(db, p, id.parse(req.params).id) }));
+  async (req, _b, p) => {
+    const pay = await getPaymentAs(db, p, id.parse(req.params).id);
+    // The quote is read under the same tenant scope, so it is never shown across organisations.
+    const quote = pay.quoteId ? await withTransaction(db, (tx) => loadQuote(tx, pay.quoteId!), scopeFor(p)) : null;
+    return { data: { ...pay, quote } };
+  });
 
   route({ method: 'POST', path: '/v1/admin/approvals', summary: 'Enter a regulator approval (step 1 of 2)', roles: ['administrator'], write: true,
     body: z.object({ country, rail: z.enum(RAILS as unknown as [string, ...string[]]), reference: z.string().min(1), evidenceFile: z.string().min(1), validFrom: z.coerce.date(), validTo: z.coerce.date() }) },
@@ -103,6 +112,25 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
 
   route({ method: 'POST', path: '/v1/admin/approvals/:id/confirm', summary: 'Confirm a regulator approval (step 2 of 2, a different administrator)', roles: ['administrator'], write: true },
   async (req, _b, p) => { await confirmApproval(db, p, id.parse(req.params).id); return { data: { status: 'confirmed' } }; });
+
+  // Partner webhooks are authenticated by their signature, not by a user token. The raw bytes are what is signed.
+  if (deps.settlement) {
+    const settlement = deps.settlement;
+    void app.register(async (hooks) => {
+      hooks.addContentTypeParser('application/json', { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
+      hooks.post('/v1/webhooks/:adapter', async (req, reply) => {
+        const adapter = z.object({ adapter: z.string().regex(/^[a-z0-9-]{1,64}$/) }).parse(req.params).adapter;
+        const headers = Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k, Array.isArray(v) ? v[0] : v]));
+        try {
+          const out = await handleWebhook(settlement, adapter, headers, req.body as Buffer);
+          return reply.status(200).send(out);
+        } catch (e) {
+          if (e instanceof Error && /signature|Unknown|unknown partner|no simulated/i.test(e.message)) return reply.status(401).send({ error: { code: 'unauthenticated', message: 'invalid webhook' } });
+          throw e;
+        }
+      });
+    });
+  }
 
   app.get('/v1/openapi.json', async () => openApiDocument());
 }

@@ -3,6 +3,7 @@ import { authenticate, requireRole, type KeyResolver } from './auth.js';
 import type { KeyProvider } from './crypto.js';
 import { toApiError } from './errors.js';
 import { registerRoutes } from './routes.js';
+import type { SettlementDeps } from './settlement.js';
 import type { Config } from './config.js';
 import type { Db } from './db.js';
 
@@ -11,6 +12,7 @@ export interface AppDeps {
   db: Db;
   keys: KeyResolver;
   fieldKeys: KeyProvider;
+  settlement?: SettlementDeps;
 }
 
 export function buildApp(deps: AppDeps): FastifyInstance {
@@ -49,6 +51,6 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     roles: req.principal!.roles,
   }));
 
-  registerRoutes(app, { db: deps.db, fieldKeys: deps.fieldKeys });
+  registerRoutes(app, { db: deps.db, fieldKeys: deps.fieldKeys, ...(deps.settlement ? { settlement: deps.settlement } : {}) });
   return app;
 }

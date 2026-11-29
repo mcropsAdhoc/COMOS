@@ -1,4 +1,4 @@
-import { ScreeningSimulator } from '@mnada/simulators';
+import { FxRateSimulator, ScreeningSimulator } from '@mnada/simulators';
 import { money, type CurrencyCode } from '@mnada/shared';
 import type pg from 'pg';
 import type { Principal, Role } from './auth.js';
@@ -8,6 +8,9 @@ import { addMembership, createOrganisation, setKybStatus } from './organisations
 import { screenSubject } from './screening.js';
 import { applySeed } from './seed.js';
 import { randomBytes } from 'node:crypto';
+import { withTransaction } from './db.js';
+import { quotePayment } from './quotes.js';
+import { getPayment, recordFundsReceived } from './payments.js';
 
 export const testKeys = () => new LocalKeyProvider(randomBytes(32).toString('base64'), 'test-key');
 let n = 0;
@@ -61,3 +64,15 @@ export async function rawDraftPayment(db: pg.Pool, w: Pick<World, 'orgId' | 'mak
   return r.rows[0]!.id;
 }
 export const ugx = (n: bigint) => money(n, 'UGX');
+
+/** Shared FX simulator for tests that need a quote. Its clock follows the `now` a test passes, so rates are never stale. */
+export const fxSim = new FxRateSimulator();
+export const quoteIt = (db: pg.Pool, paymentId: string, now?: Date) => {
+  fxSim.clock = () => now ?? new Date();
+  return quotePayment({ db, fx: fxSim, clock: () => now ?? new Date() }, paymentId);
+};
+/** Records full funds for a payment (what a confirmed collection would do), so it may move to FUNDED. */
+export async function fundIt(db: pg.Pool, paymentId: string): Promise<void> {
+  const p = await getPayment(db, paymentId);
+  if (!p.fundsReceived) await withTransaction(db, (tx) => recordFundsReceived(tx, paymentId, BigInt(p.amount.amount), new Date()));
+}

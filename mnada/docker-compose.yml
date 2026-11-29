@@ -29,6 +29,19 @@ services:
       DATABASE_URL: postgres://mnada:mnada_dev_only@postgres:5432/mnada
     depends_on: { migrate: { condition: service_completed_successfully } }
 
+  worker:
+    build: .
+    command: ["node", "apps/api/dist/worker-main.js"]
+    environment:
+      MNADA_MODE: simulator
+      DATABASE_URL: postgres://mnada:mnada_dev_only@postgres:5432/mnada
+      FIELD_ENCRYPTION_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+      OIDC_ISSUER: http://localhost:8081/realms/mnada
+      OIDC_AUDIENCE: mnada-api
+      OIDC_JWKS_URI: http://localhost:8081/realms/mnada/protocol/openid-connect/certs
+    depends_on:
+      seed: { condition: service_completed_successfully }
+
   api:
     build: .
     ports: ["3000:3000"]

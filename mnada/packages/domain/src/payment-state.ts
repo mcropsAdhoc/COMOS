@@ -28,6 +28,8 @@ const side: ReadonlyArray<[PaymentState, PaymentState]> = [
   ...HOLDABLE.map((s): [PaymentState, PaymentState] => [s, 'ON_HOLD']),
   ...HOLDABLE.map((s): [PaymentState, PaymentState] => ['ON_HOLD', s]),
   ['ON_HOLD', 'REJECTED'], ['ON_HOLD', 'REFUND_PENDING'],
+  // Funds that arrive after the quote expired (scenario 2) are refunded, not silently kept or used.
+  ['EXPIRED', 'REFUND_PENDING'],
   // PAYOUT_UNKNOWN is resolved by querying the partner, never by blind retry.
   ['PAYOUT_INSTRUCTED', 'PAYOUT_UNKNOWN'], ['PAYOUT_INSTRUCTED', 'PAYOUT_FAILED'],
   ['PAYOUT_UNKNOWN', 'PAID'], ['PAYOUT_UNKNOWN', 'PAYOUT_FAILED'],
@@ -56,6 +58,11 @@ export function isPaymentState(v: unknown): v is PaymentState {
 export interface TransitionContext {
   /** State the payment was in before ON_HOLD. */
   heldFrom?: PaymentState | null;
+  /**
+   * Whether client money has been received, which is a fact separate from the FUNDED state: funds can arrive
+   * in the wrong amount or after expiry. When omitted it is inferred from `heldFrom` (a hold from FUNDED/RESERVED).
+   */
+  fundsReceived?: boolean;
 }
 
 export function nextStates(from: PaymentState): readonly PaymentState[] {
@@ -64,11 +71,13 @@ export function nextStates(from: PaymentState): readonly PaymentState[] {
 
 export function canTransition(from: PaymentState, to: PaymentState, ctx: TransitionContext = {}): boolean {
   if (!graph.get(from)?.has(to)) return false;
+  const heldFunded = ctx.heldFrom != null && FUNDED_HOLDS.includes(ctx.heldFrom);
+  const received = ctx.fundsReceived ?? heldFunded;
+  if (to === 'REFUND_PENDING' && from !== 'PAYOUT_FAILED') return received; // nothing to refund unless money was received
   if (from === 'ON_HOLD') {
-    const funded = ctx.heldFrom != null && FUNDED_HOLDS.includes(ctx.heldFrom);
-    if (to === 'REJECTED') return !funded; // funded money must be refunded, not just rejected
-    if (to === 'REFUND_PENDING') return funded;
-    return to === ctx.heldFrom; // a release returns to where the hold began
+    if (to === 'REJECTED') return !received; // received money must be refunded, not just rejected
+    // A release returns to where the hold began, and only if funding was not left half-done.
+    return to === ctx.heldFrom && (!received || heldFunded);
   }
   return true;
 }

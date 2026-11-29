@@ -19,3 +19,8 @@ SELECT s.c, d.c, s.cur, d.cur,
   CROSS JOIN (VALUES ('UG','UGX'),('KE','KES'),('RW','RWF'),('TZ','TZS')) AS d(c, cur)
  WHERE s.c <> d.c
 ON CONFLICT DO NOTHING;
+
+-- Default fee: 35 bps (plan §6 planning assumption; 15 bps is the stress case). Fees are configuration, changed by two people.
+INSERT INTO fee_schedule (bps, valid_from, entered_by, confirmed_by, confirmed_at)
+SELECT 35, '2026-01-01', 'seed-entered', 'seed-confirmed', now()
+ WHERE NOT EXISTS (SELECT 1 FROM fee_schedule WHERE source_country IS NULL);

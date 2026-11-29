@@ -2,7 +2,7 @@
 
 Instant B2B cross-border settlement orchestration for East Africa. Working name; internal code name only.
 
-**Status: Milestone 2 (organisations, verification, policy engine, maker-checker, tenant isolation). Simulators only (R8). Not a bank, wallet or licensed provider (R7).**
+**Status: Milestone 3 (quotes, pools, and Uganda -> Kenya settlement end to end on simulators). Simulators only (R8). Not a bank, wallet or licensed provider (R7).**
 No partner, licence or regulator approval is in place, and no part of this code may handle real money.
 
 Read `docs/BUILD_PLAN.md` first, then `CLAUDE.md`.
@@ -60,7 +60,25 @@ npm run check         # lint + typecheck + tests (what CI runs)
 | `/v1` routes with Zod validation, idempotency keys, one error format, generated OpenAPI | `routes.ts`, `errors.ts` |
 | Dev seed: simulated partners, corridors (only UG<->KE enabled), stablecoin blocked everywhere | `db/seeds/0001_dev.sql` |
 
+## What M3 adds
+
+| Piece | Where |
+|---|---|
+| FX provider simulator; quotes with fee (rounded up), destination amount (rounded down), expiry, route, policy version | `quotes.ts`, `packages/simulators` |
+| Fees as configuration, changed by two administrators | `fees.ts`, `fee_schedule` |
+| Collection and payout adapter interfaces; partner simulator with every failure mode (delay, rejection, timeout before/after, duplicate and out-of-order webhooks, wrong amount, statement mismatch) | `packages/adapters`, `packages/simulators` |
+| The settlement driver: screening, quote, collect, fund, reserve, instruct, pay, refund; crash-safe via deterministic idempotency keys | `settlement.ts` |
+| Signed, deduplicated, order-tolerant partner webhooks | `handleWebhook`, `POST /v1/webhooks/:adapter` |
+| Funds received as its own fact; wrong-amount and late funds are held or refunded, never used | `0004_quotes_settlement.sql` |
+| Ops exception queue (table; screens come in M5) | `ops_exception` |
+| Worker: outbox messages drive each next step; sweeps handle timers, polls, queued liquidity | `worker-main.ts` |
+
 ## Demo script
+
+M3 demo: `npx vitest run apps/api/src/settlement.db.test.ts --reporter=verbose` runs Uganda -> Kenya end to end, then each failure scenario.
+`docs/decisions/0005-m3-settlement.md` shows the ledger postings for one payment.
+
+Earlier demos:
 
 M2 demo: `npx vitest run apps/api/src/m2.db.test.ts --reporter=verbose` walks R5, maker-checker, the stablecoin chain (every blocked step, then the
 fully-configured positive case and revocation), screening rules, encryption and cross-tenant tests.

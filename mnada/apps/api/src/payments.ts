@@ -22,6 +22,10 @@ export interface PaymentView {
   destinationCountry: string;
   rail: Rail;
   amount: MoneyJson;
+  quoteId: string | null;
+  /** Money has been received at the source partner (in any amount). Separate from state FUNDED. */
+  fundsReceived: boolean;
+  receivedAmount: string | null;
   state: PaymentState;
   heldFrom: PaymentState | null;
   version: number;
@@ -49,25 +53,27 @@ export class LimitExceededError extends Error {
   constructor(message: string) { super(message); this.name = 'LimitExceededError'; }
 }
 
-const COLS = 'id, organisation_id, beneficiary_id, maker_id, approver_id, source_country, destination_country, rail, amount, currency, state, held_from, version';
+const COLS = 'id, organisation_id, beneficiary_id, maker_id, approver_id, source_country, destination_country, rail, amount, currency, state, held_from, version, quote_id, funds_received_at, received_amount';
 type Row = {
   id: string; organisation_id: string; beneficiary_id: string | null; maker_id: string; approver_id: string | null;
   source_country: string; destination_country: string; rail: Rail; amount: string; currency: CurrencyCode;
   state: string; held_from: string | null; version: number;
+  quote_id: string | null; funds_received_at: Date | null; received_amount: string | null;
 };
 const view = (r: Row): PaymentView => {
   if (!isPaymentState(r.state)) throw new Error(`corrupt state ${r.state}`);
   return {
     id: r.id, organisationId: r.organisation_id, beneficiaryId: r.beneficiary_id, makerId: r.maker_id, approverId: r.approver_id,
     sourceCountry: r.source_country.trim(), destinationCountry: r.destination_country.trim(), rail: r.rail,
-    amount: toJson(money(BigInt(r.amount), r.currency)), state: r.state,
+    amount: toJson(money(BigInt(r.amount), r.currency)), quoteId: r.quote_id, fundsReceived: r.funds_received_at !== null,
+    receivedAmount: r.received_amount, state: r.state,
     heldFrom: r.held_from && isPaymentState(r.held_from) ? r.held_from : null, version: r.version,
   };
 };
 
 /** Policy gate: evaluated on a fresh snapshot at quote time and again immediately before any external instruction. */
-interface Route { organisationId: string; sourceCountry: string; destinationCountry: string; rail: Rail; amount: Money }
-async function policyGate(tx: pg.PoolClient, p: Route, at: Date): Promise<PolicyDecision> {
+export interface Route { organisationId: string; sourceCountry: string; destinationCountry: string; rail: Rail; amount: Money }
+export async function policyGate(tx: pg.PoolClient, p: Route, at: Date): Promise<PolicyDecision> {
   const org = await tx.query<{ risk_tier: string }>('SELECT risk_tier FROM organisation WHERE id = $1', [p.organisationId]);
   const decision = evaluate({
     sourceCountry: p.sourceCountry, destinationCountry: p.destinationCountry, rail: p.rail,
@@ -149,6 +155,8 @@ export interface TransitionRequest {
   now?: Date;
   /** Set only by approvePayment. */
   approverId?: string;
+  /** Set only when (re)quoting. */
+  quoteId?: string;
 }
 
 /**
@@ -170,20 +178,20 @@ export async function transitionPayment(db: Db, req: TransitionRequest, scope?: 
 
 const GATED: readonly PaymentState[] = ['QUOTED', 'PAYOUT_INSTRUCTED'];
 
-async function applyTransition(tx: pg.PoolClient, req: TransitionRequest): Promise<PaymentView> {
+export async function applyTransition(tx: pg.PoolClient, req: TransitionRequest): Promise<PaymentView> {
   const cur = await tx.query<Row>(`SELECT ${COLS} FROM payment WHERE id=$1 FOR UPDATE`, [req.paymentId]);
   const row = cur.rows[0];
   if (!row) throw new PaymentNotFoundError(req.paymentId);
   const before = view(row);
   if (req.expectedVersion !== undefined && req.expectedVersion !== before.version) throw new VersionConflictError(before.id, req.expectedVersion, before.version);
-  assertTransition(before.state, req.to, { heldFrom: before.heldFrom });
+  assertTransition(before.state, req.to, { heldFrom: before.heldFrom, fundsReceived: before.fundsReceived });
   let policyVersion: string | null = null;
   if (GATED.includes(req.to)) {
     policyVersion = (await policyGate(tx, { ...before, amount: money(BigInt(before.amount.amount), before.amount.currency) }, req.now ?? new Date())).policyVersion;
   }
   const upd = await tx.query<Row>(
-    `UPDATE payment SET state=$2, approver_id = COALESCE($3, approver_id) WHERE id=$1 RETURNING ${COLS}`,
-    [req.paymentId, req.to, req.approverId ?? null]);
+    `UPDATE payment SET state=$2, approver_id = CASE WHEN $4::uuid IS NOT NULL THEN NULL ELSE COALESCE($3, approver_id) END, quote_id = COALESCE($4, quote_id) WHERE id=$1 RETURNING ${COLS}`,
+    [req.paymentId, req.to, req.approverId ?? null, req.quoteId ?? null]);
   const after = view(upd.rows[0]!);
   await appendAudit(tx, {
     actorId: req.actor.id, actorRole: req.actor.role, action: 'payment.transition', entityType: 'payment', entityId: after.id,
@@ -236,4 +244,17 @@ export async function getPayment(db: Pick<Db, 'query'>, id: string): Promise<Pay
 /** Tenant-scoped read: another organisation's payment is indistinguishable from one that does not exist. */
 export async function getPaymentAs(db: Db, principal: Principal, id: string): Promise<PaymentView> {
   return withTransaction(db, (tx) => getPayment(tx, id), scopeFor(principal));
+}
+
+/**
+ * Records that money arrived at the source partner, in whatever amount. This is a fact about the world, not a
+ * state change: the caller decides what the payment does next (FUNDED, hold, or refund). Recorded once.
+ */
+export async function recordFundsReceived(tx: pg.PoolClient, paymentId: string, amount: bigint, at: Date): Promise<void> {
+  const r = await tx.query('UPDATE payment SET funds_received_at = $2, received_amount = $3 WHERE id = $1 AND funds_received_at IS NULL', [paymentId, at, amount.toString()]);
+  if (r.rowCount === 0) {
+    const cur = await tx.query<{ received_amount: string | null }>('SELECT received_amount FROM payment WHERE id=$1', [paymentId]);
+    if (!cur.rows[0]) throw new PaymentNotFoundError(paymentId);
+    if (cur.rows[0].received_amount !== amount.toString()) throw new Error(`payment ${paymentId} already has different funds recorded`);
+  }
 }

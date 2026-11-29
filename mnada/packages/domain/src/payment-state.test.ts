@@ -40,6 +40,18 @@ describe('payment state machine', () => {
     expect(canTransition('EXPIRED', 'AWAITING_FUNDS')).toBe(false);
   });
 
+  it('funds received are a separate fact: wrong-amount and late funds are refunded, never released or rejected', () => {
+    // late funds after expiry
+    expect(canTransition('EXPIRED', 'REFUND_PENDING', { fundsReceived: true })).toBe(true);
+    expect(canTransition('EXPIRED', 'REFUND_PENDING', { fundsReceived: false })).toBe(false);
+    // wrong amount while awaiting funds: held, then only a refund is possible
+    expect(canTransition('ON_HOLD', 'REFUND_PENDING', { heldFrom: 'AWAITING_FUNDS', fundsReceived: true })).toBe(true);
+    expect(canTransition('ON_HOLD', 'AWAITING_FUNDS', { heldFrom: 'AWAITING_FUNDS', fundsReceived: true })).toBe(false);
+    expect(canTransition('ON_HOLD', 'REJECTED', { heldFrom: 'AWAITING_FUNDS', fundsReceived: true })).toBe(false);
+    // a payout failure always has funds to return
+    expect(canTransition('PAYOUT_FAILED', 'REFUND_PENDING')).toBe(true);
+  });
+
   it('PAYOUT_UNKNOWN resolves only to PAID or PAYOUT_FAILED, never back to instructed', () => {
     expect([...nextStates('PAYOUT_UNKNOWN')].sort()).toEqual(['PAID', 'PAYOUT_FAILED']);
     expect(canTransition('PAYOUT_UNKNOWN', 'PAYOUT_INSTRUCTED')).toBe(false);

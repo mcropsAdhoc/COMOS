@@ -10,12 +10,12 @@ import { withTransaction } from './db.js';
 import { createPool, createAccount, postJournal, reserve } from './ledger.js';
 import { addMembership, getOrganisation, setKybStatus, setRiskTier } from './organisations.js';
 import {
-  approvePayment, createPayment, getPaymentAs, LimitExceededError, MakerCheckerError, PaymentNotFoundError, PolicyDeniedError,
+  approvePayment, createPayment, getPayment, getPaymentAs, LimitExceededError, MakerCheckerError, PaymentNotFoundError, PolicyDeniedError,
   transitionPayment, transitionPaymentAs, type PaymentView,
 } from './payments.js';
 import { recordAiRiskFlag, recordManualReview, screenSubject } from './screening.js';
 import { createTestDb, TEST_DB_URL } from './test-db.js';
-import { admin1, admin2, compliance, makeWorld, ops, partnerOp, principal, seedOnce, uniq, type World } from './test-fixtures.js';
+import { admin1, admin2, compliance, fundIt, makeWorld, ops, partnerOp, principal, quoteIt, seedOnce, uniq, type World } from './test-fixtures.js';
 
 const sys = { id: 'system', role: 'mnada_operations' };
 
@@ -33,8 +33,12 @@ describe.skipIf(!TEST_DB_URL)('M2: organisations, verification, maker-checker, p
     principal: world.maker, organisationId: world.orgId, beneficiaryId: world.beneficiaryId, amount: money(amount, 'UGX'),
     sourceCountry: 'UG', destinationCountry: 'KE', rail: 'local_netting' as const, idempotencyKey: uniq('c'), ...over });
   const mk = async (world = w, amount = 1000n) => (await createPayment(db, req(world, amount))).value;
-  const step = (p: PaymentView, to: Parameters<typeof transitionPayment>[1]['to'], now?: Date) =>
-    transitionPayment(db, { paymentId: p.id, to, actor: sys, idempotencyKey: uniq('t'), ...(now ? { now } : {}) }).then((r) => r.value);
+  // Moves a payment the way the real system does: quotes go through the quote service, and funds are recorded before FUNDED.
+  const step = async (p: PaymentView, to: Parameters<typeof transitionPayment>[1]['to'], now?: Date): Promise<PaymentView> => {
+    if (to === 'QUOTED') { await quoteIt(db, p.id, now); return getPayment(db, p.id); }
+    if (to === 'FUNDED') await fundIt(db, p.id);
+    return transitionPayment(db, { paymentId: p.id, to, actor: sys, idempotencyKey: uniq('t'), ...(now ? { now } : {}) }).then((r) => r.value);
+  };
   const toQuoted = async (world = w) => { let p = await mk(world); for (const s of ['SUBMITTED', 'SCREENING', 'QUOTED'] as const) p = await step(p, s); return p; };
 
   describe('R5: unverified businesses cannot pay', () => {
@@ -233,6 +237,9 @@ describe.skipIf(!TEST_DB_URL)('M2: organisations, verification, maker-checker, p
       it('with every condition satisfied the payment is allowed, and it can be quoted', async () => {
         await db.query("INSERT INTO partner (name, country, type, licence_ref, licence_expiry, adapter_key, rails) VALUES ('Sim VASP UG','UG','licensed_vasp','SIM-V-UG','2099-01-01','sim-vasp-ug','{stablecoin}'),('Sim VASP KE','KE','licensed_vasp','SIM-V-KE','2099-01-01','sim-vasp-ke','{stablecoin}')");
         await db.query("UPDATE corridor SET approved_stablecoin_token='TESTUSD' WHERE source_country='UG' AND destination_country='KE'");
+        const vk = await createPool(db, 'sim-vasp-ke', 'KES'); const vs = await createAccount(db, uniq('f'), 'KES', 'payable');
+        await createPool(db, 'sim-vasp-ug', 'UGX');
+        await withTransaction(db, (tx) => postJournal(tx, { idempotencyKey: uniq('f'), description: 'f', entries: [{ accountId: vk.ledgerAccountId, currency: 'KES', amount: 10n ** 9n }, { accountId: vs, currency: 'KES', amount: -(10n ** 9n) }] }));
         const p = (await createPayment(db, sc())).value;
         for (const s of ['SUBMITTED', 'SCREENING', 'QUOTED'] as const) await step(p, s);
         expect((await db.query('SELECT state FROM payment WHERE id=$1', [p.id])).rows[0].state).toBe('QUOTED');
@@ -346,7 +353,8 @@ describe.skipIf(!TEST_DB_URL)('M2: organisations, verification, maker-checker, p
       const p = (await createPayment(db, req(u))).value;
       await transitionPaymentAs(db, u.maker, { paymentId: p.id, to: 'SUBMITTED', idempotencyKey: uniq('t') });
       await transitionPaymentAs(db, ops, { paymentId: p.id, to: 'SCREENING', idempotencyKey: uniq('t') });
-      await transitionPaymentAs(db, ops, { paymentId: p.id, to: 'QUOTED', idempotencyKey: uniq('t') });
+      await expect(transitionPaymentAs(db, ops, { paymentId: p.id, to: 'QUOTED', idempotencyKey: uniq('t') })).rejects.toThrow(/live quote/); // no quote, no QUOTED
+      await quoteIt(db, p.id);
       const a = (await approvePayment(db, u.approver, { paymentId: p.id, idempotencyKey: uniq('a') })).value;
       expect(a.state).toBe('APPROVED');
       const events = await db.query("SELECT actor_id, action, payload->>'to' AS to FROM audit_event WHERE entity_type='payment' AND entity_id=$1 ORDER BY seq", [p.id]);

@@ -34,6 +34,10 @@ Run from the `mnada/` directory.
 - In `apps/api/src`: `ledger.ts` (journals, pools, reservations), `payments.ts` (the only way a payment changes state),
   `idempotency.ts`, `outbox.ts`. Ledger writes MUST run inside a transaction (balance checks are deferred to commit).
 - The database re-enforces the invariants (balanced journals, append-only, pool floor, legal transitions, R4) as a backstop.
+- `settlement.ts` `advance()` is the ONLY driver of system steps. External calls: commit intent + deterministic key, call outside the
+  transaction, record the result. A timeout is `PAYOUT_UNKNOWN`, resolved with `status()`; never re-send blindly.
+- Received funds are recorded as a fact (`recordFundsReceived`) before any state decision; the ledger always reflects what really arrived.
+- Test simulators: `SimulatedPartner.next('timeout_after' | 'reject' | ...)`; tests use `sweep(d, { only: [...] })` to stay isolated.
 - `packages/policy` is the pure corridor policy engine (default-deny). `apps/api/src/policy-store.ts` loads a FRESH snapshot;
   `payments.ts` runs it at create/quote and again before PAYOUT_INSTRUCTED. Never cache a snapshot across those points.
 - Maker-checker, R5 (verified + screened), R2 (stablecoin) and R4 are re-enforced by triggers in `0003_organisations_policy.sql`.

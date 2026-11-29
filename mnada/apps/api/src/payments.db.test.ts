@@ -10,7 +10,7 @@ import { createAccount, createPool, postJournal, reserve, releaseReservation } f
 import { ack, claim, MAX_ATTEMPTS, nack, processBatch } from './outbox.js';
 import { approvePayment, createPayment, getPayment, transitionPayment, VersionConflictError, type PaymentView } from './payments.js';
 import { createTestDb, TEST_DB_URL } from './test-db.js';
-import { makeWorld, seedOnce, type World } from './test-fixtures.js';
+import { fundIt, makeWorld, quoteIt, seedOnce, type World } from './test-fixtures.js';
 
 const actor = { id: 'u1', role: 'mnada_operations' };
 let n = 0;
@@ -26,13 +26,17 @@ describe.skipIf(!TEST_DB_URL)('payments, idempotency and outbox (database)', () 
     principal: w.maker, organisationId: w.orgId, beneficiaryId: w.beneficiaryId, amount: money(amount, 'UGX'),
     sourceCountry: 'UG', destinationCountry: 'KE', rail: 'local_netting' as const, idempotencyKey });
   const newPayment = async (amount = 1000n): Promise<PaymentView> => (await createPayment(db, mkReq(amount, key('create')))).value;
+  // Drives one move the way the real system does: quote through the quote service, approve through maker-checker,
+  // and record received funds before FUNDED.
+  const drive = async (cur: PaymentView, s: PaymentState): Promise<PaymentView> => {
+    if (s === 'QUOTED' && (cur.state === 'SCREENING' || cur.state === 'EXPIRED')) { await quoteIt(db, cur.id); return getPayment(db, cur.id); }
+    if (s === 'APPROVED' && cur.state === 'QUOTED') return (await approvePayment(db, w.approver, { paymentId: cur.id, idempotencyKey: key('t') })).value;
+    if (s === 'FUNDED') await fundIt(db, cur.id);
+    return (await transitionPayment(db, { paymentId: cur.id, to: s, actor, idempotencyKey: key('t') })).value;
+  };
   const go = async (p: PaymentView, ...to: PaymentState[]): Promise<PaymentView> => {
     let cur = p;
-    for (const s of to) {
-      cur = s === 'APPROVED'
-        ? (await approvePayment(db, w.approver, { paymentId: cur.id, idempotencyKey: key('t') })).value
-        : (await transitionPayment(db, { paymentId: cur.id, to: s, actor, idempotencyKey: key('t') })).value;
-    }
+    for (const s of to) cur = await drive(cur, s);
     return cur;
   };
   const withReservation = async (paymentId: string, amount = 500n) => {
@@ -188,14 +192,15 @@ describe.skipIf(!TEST_DB_URL)('payments, idempotency and outbox (database)', () 
         await withReservation(cur.id); // satisfies R4 so only the graph decides
         let accepted = 0;
         for (const to of targets) {
-          const expected = canTransition(cur.state, to, { heldFrom: cur.heldFrom });
+          const expected = canTransition(cur.state, to, { heldFrom: cur.heldFrom, fundsReceived: cur.fundsReceived });
           try {
-            cur = (await transitionPayment(db, { paymentId: cur.id, to, actor, idempotencyKey: key('p') })).value;
+            cur = await drive(cur, to);
             expect(expected).toBe(true);
             accepted++;
           } catch (e) {
             expect(e).toBeInstanceOf(IllegalTransitionError);
             expect(expected).toBe(false);
+            if (to === 'FUNDED') cur = await getPayment(db, cur.id); // funds may have been recorded even though FUNDED was refused
           }
           expect((await getPayment(db, cur.id)).state).toBe(cur.state);
         }

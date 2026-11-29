@@ -4,7 +4,7 @@ import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from './app.js';
 import { createTestDb, TEST_DB_URL } from './test-db.js';
-import { makeWorld, seedOnce, uniq, type World } from './test-fixtures.js';
+import { makeWorld, quoteIt, seedOnce, uniq, type World } from './test-fixtures.js';
 import { transitionPayment } from './payments.js';
 
 const config = { MNADA_MODE: 'simulator' as const, OIDC_ISSUER: 'https://idp.example.test', OIDC_AUDIENCE: 'mnada', LOG_LEVEL: 'silent' as const };
@@ -71,7 +71,8 @@ describe.skipIf(!TEST_DB_URL)('HTTP API (v1)', () => {
   it('maker submits; the maker cannot approve; a different approver can; another org cannot even see it', async () => {
     const created = (await call('POST', '/v1/payments', await maker(), payBody(), uniq('i'))).json();
     expect((await call('POST', `/v1/payments/${created.id}/submit`, await maker(), undefined, uniq('i'))).json().state).toBe('SUBMITTED');
-    for (const to of ['SCREENING', 'QUOTED'] as const) await transitionPayment(db, { paymentId: created.id, to, actor: { id: 'system', role: 'mnada_operations' }, idempotencyKey: uniq('t') });
+    await transitionPayment(db, { paymentId: created.id, to: 'SCREENING', actor: { id: 'system', role: 'mnada_operations' }, idempotencyKey: uniq('t') });
+    await quoteIt(db, created.id);
     expect((await call('POST', `/v1/payments/${created.id}/approve`, await maker(), undefined, uniq('i'))).statusCode).toBe(403);
     expect((await call('GET', `/v1/payments/${created.id}`, await maker(other))).statusCode).toBe(404);
     expect((await call('POST', `/v1/payments/${created.id}/approve`, await approver(other), undefined, uniq('i'))).statusCode).toBe(404);
@@ -84,7 +85,8 @@ describe.skipIf(!TEST_DB_URL)('HTTP API (v1)', () => {
   it('a user who is both maker and approver cannot approve their own payment over HTTP', async () => {
     const created = (await call('POST', '/v1/payments', await maker(), payBody(), uniq('i'))).json();
     await call('POST', `/v1/payments/${created.id}/submit`, await maker(), undefined, uniq('i'));
-    for (const to of ['SCREENING', 'QUOTED'] as const) await transitionPayment(db, { paymentId: created.id, to, actor: { id: 'system', role: 'mnada_operations' }, idempotencyKey: uniq('t') });
+    await transitionPayment(db, { paymentId: created.id, to: 'SCREENING', actor: { id: 'system', role: 'mnada_operations' }, idempotencyKey: uniq('t') });
+    await quoteIt(db, created.id);
     await db.query("INSERT INTO membership (user_id, organisation_id, role, payment_limit, limit_currency) VALUES ($1,$2,'business_approver',1000000,'UGX')", [w.maker.userId, w.orgId]);
     const both = await token(w.maker.userId, ['business_maker', 'business_approver'], w.orgId);
     const r = await call('POST', `/v1/payments/${created.id}/approve`, both, undefined, uniq('i'));
