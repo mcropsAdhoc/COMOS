@@ -2,7 +2,7 @@ import { createRemoteJWKSet } from 'jose';
 import { buildApp } from './app.js';
 import { loadConfig } from './config.js';
 import { FxRateSimulator, ScreeningSimulator, SimulatedRegistry } from '@mnada/simulators';
-import { LocalKeyProvider } from './crypto.js';
+import { KeyRing } from './crypto.js';
 import { LogNotifier, WebhookNotifier } from './notifier.js';
 import { closePools, createPool, createScopedPools } from './db.js';
 
@@ -12,7 +12,7 @@ const db = config.DATABASE_URL_TENANT && config.DATABASE_URL_STAFF
   : createPool(config.DATABASE_URL);
 // A real deployment must supply a managed key service here; the local key is for simulator mode only (R8).
 if (!config.FIELD_ENCRYPTION_KEY) throw new Error('FIELD_ENCRYPTION_KEY is required');
-const fieldKeys = new LocalKeyProvider(config.FIELD_ENCRYPTION_KEY);
+const fieldKeys = KeyRing.fromConfig({ ...config, FIELD_ENCRYPTION_KEY: config.FIELD_ENCRYPTION_KEY });
 // Webhooks only need signature verification and the database. Outbound partner calls happen in the worker.
 // Real partner adapters arrive only with partner specifications and sandbox access (R8).
 const settlement = { db, adapters: new SimulatedRegistry(), fx: new FxRateSimulator(), screening: new ScreeningSimulator(), fieldKeys };

@@ -16,6 +16,9 @@ const schema = z.object({
   OIDC_JWKS_URI: z.string().url(),
   /** Dev-only local key (base64, 32 bytes). Production uses a managed key service (plan §9). */
   FIELD_ENCRYPTION_KEY: z.string().min(1).optional(),
+  /** The id stored beside everything encrypted under FIELD_ENCRYPTION_KEY. Change it when you rotate, and list the old key in FIELD_ENCRYPTION_OLD_KEYS (id:base64,id:base64) until `npm run rotate-keys` has re-encrypted everything. */
+  FIELD_ENCRYPTION_KEY_ID: z.string().regex(/^[a-z0-9._-]{1,40}$/).default('local-dev-1'),
+  FIELD_ENCRYPTION_OLD_KEYS: z.string().optional(),
   /** Lets a metrics scraper read /metrics. Leave unset and the endpoint does not exist. */
   METRICS_TOKEN: z.string().min(24).optional(),
   /** Where alerts are posted (a pager or chat bridge you control). Without it alerts only reach the log, which wakes nobody. */

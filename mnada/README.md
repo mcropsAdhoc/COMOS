@@ -169,3 +169,6 @@ Paged and checkpointed audit-chain verification (with a daily full pass), two-pe
 ## What M11 adds
 A database-backed shared rate limit; a two-person, provider-rechecked way to close a stuck stablecoin attempt; an HTTP partner adapter scaffold with a fake partner server (not any real partner's API); deployment files checked by tests, a smoke script and a deployment guide; and administration and netting screens for stablecoin limits, provider approvals, go-live evidence, auctions and attempt closures.
 See `docs/decisions/0013-m11-leftovers-adapter-scaffold-deployment-ui.md`, `docs/deployment.md`, `docs/partners/wire-protocol.md`.
+
+## What M12 adds
+Field-encryption key rotation: a key ring, a re-encryption job (`npm run rotate-keys`) that verifies every row and can be stopped and re-run, a narrow database door for it, and a runbook. See `docs/decisions/0014-m12-key-rotation.md`. A managed key service is still needed.

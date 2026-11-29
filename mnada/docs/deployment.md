@@ -19,7 +19,7 @@
 ## Infrastructure that code cannot provide
 | Need | Why | Status |
 |---|---|---|
-| **Managed key service (KMS/HSM)** | `FIELD_ENCRYPTION_KEY` is a local key. Production-like environments need the `KeyProvider` seam backed by a KMS | Not built |
+| **Managed key service (KMS/HSM)** | `FIELD_ENCRYPTION_KEY` is a local key. Production-like environments need the `KeyProvider` seam backed by a KMS. Rotating the local key is supported (`docs/runbooks/key-rotation.md`) | Rotation built; KMS not built |
 | **Point-in-time recovery** | `npm run backup` is a dump; real RPO needs WAL archiving | Not built; see `docs/runbooks/backup-restore.md` |
 | **TLS and an edge proxy** | The API speaks plain HTTP. Terminate TLS in front, set `TRUST_PROXY=true` only behind a proxy that sets `X-Forwarded-For` | Yours |
 | **Edge rate limiting** | `RATE_LIMIT_STORE=database` gives one quota across processes; a proxy-level limit is still wise for floods | Optional |
@@ -34,7 +34,7 @@ Every setting the code reads is listed, with its default, in `.env.example` (a t
 |---|---|
 | `MNADA_MODE` | `simulator` or `testnet`. Testnet **requires** `DATABASE_URL_TENANT` and `DATABASE_URL_STAFF` |
 | `DATABASE_URL`, `_TENANT`, `_STAFF` | Three different logins. Create them with `ops/db-roles.sql`. Tenant code cannot take the staff role |
-| `FIELD_ENCRYPTION_KEY` | 32 bytes, base64, secret. Losing it makes encrypted fields unreadable: back it up separately |
+| `FIELD_ENCRYPTION_KEY`, `_KEY_ID`, `_OLD_KEYS` | 32 bytes, base64, secret; the id is stored beside every encrypted value; old keys stay listed until `npm run rotate-keys` has finished. Losing it makes encrypted fields unreadable: back it up separately |
 | `OIDC_*` | Issuer, audience and JWKS of the real provider. Staff roles need MFA (`amr`) |
 | `METRICS_TOKEN` | At least 24 characters. Unset means `/metrics` does not exist |
 | `ALERT_WEBHOOK_URL`, `ALERT_WEBHOOK_SECRET` | The secret is at least 16 characters; deliveries are signed |

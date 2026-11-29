@@ -1,6 +1,6 @@
 import { ScreeningSimulator, SimulatedRegistry, FxRateSimulator } from '@mnada/simulators';
 import { loadConfig } from './config.js';
-import { LocalKeyProvider } from './crypto.js';
+import { KeyRing } from './crypto.js';
 import { createPool } from './db.js';
 import { processBatch, type Handler } from './outbox.js';
 import { runNetting } from './netting.js';
@@ -16,7 +16,7 @@ if (!config.FIELD_ENCRYPTION_KEY) throw new Error('FIELD_ENCRYPTION_KEY is requi
 const db = createPool(config.DATABASE_URL);
 const deps: SettlementDeps = {
   db, adapters: new SimulatedRegistry(), fx: new FxRateSimulator(), screening: new ScreeningSimulator(),
-  fieldKeys: new LocalKeyProvider(config.FIELD_ENCRYPTION_KEY),
+  fieldKeys: KeyRing.fromConfig({ ...config, FIELD_ENCRYPTION_KEY: config.FIELD_ENCRYPTION_KEY }),
   stablecoinMaxDepegBps: config.STABLECOIN_MAX_DEPEG_BPS, stablecoinConfirmSeconds: config.STABLECOIN_CONFIRM_SECONDS,
   auctionSeconds: config.AUCTION_SECONDS, auctionReserveBps: config.AUCTION_RESERVE_BPS,
 };
