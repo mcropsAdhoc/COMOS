@@ -59,20 +59,47 @@ export async function appendAudit(tx: Queryable, input: AuditInput): Promise<Aud
   return { seq: res.rows[0]!.seq, hash, prevHash };
 }
 
-/** Re-computes the chain; returns the seq of the first broken row, or null if intact. */
-export async function verifyAuditChain(db: Queryable): Promise<string | null> {
-  const rows = await db.query<{
-    seq: string; actor_id: string | null; actor_role: string | null; action: string;
-    entity_type: string; entity_id: string; payload: unknown; prev_hash: string | null; hash: string;
-  }>('SELECT * FROM audit_event ORDER BY seq');
-  let prev: string | null = null;
-  for (const r of rows.rows) {
-    const body = {
-      actorId: r.actor_id, actorRole: r.actor_role, action: r.action,
-      entityType: r.entity_type, entityId: r.entity_id, payload: r.payload,
-    };
-    if (r.prev_hash !== prev || computeHash(prev, body) !== r.hash) return r.seq;
-    prev = r.hash;
+type Row = { seq: string; actor_id: string | null; actor_role: string | null; action: string; entity_type: string; entity_id: string; payload: unknown; prev_hash: string | null; hash: string };
+const bodyOf = (r: Row) => ({ actorId: r.actor_id, actorRole: r.actor_role, action: r.action, entityType: r.entity_type, entityId: r.entity_id, payload: r.payload });
+
+/** Walks the chain in pages after `from` (exclusive), so memory stays flat however long the log is. Returns the first broken seq, or the last good one. */
+async function walk(db: Queryable, from: { seq: string; hash: string | null }, batch: number): Promise<{ broken: string | null; last: { seq: string; hash: string | null }; checked: number }> {
+  let cursor = from; let checked = 0;
+  for (;;) {
+    const page = await db.query<Row>('SELECT * FROM audit_event WHERE seq > $1 ORDER BY seq LIMIT $2', [cursor.seq, batch]);
+    if (page.rows.length === 0) return { broken: null, last: cursor, checked };
+    let prev = cursor.hash;
+    for (const r of page.rows) {
+      if (r.prev_hash !== prev || computeHash(prev, bodyOf(r)) !== r.hash) return { broken: r.seq, last: cursor, checked };
+      prev = r.hash; checked++;
+    }
+    const lastRow = page.rows[page.rows.length - 1]!; cursor = { seq: lastRow.seq, hash: lastRow.hash };
   }
-  return null;
+}
+
+/** Re-computes the whole chain from the start; returns the seq of the first broken row, or null if intact. */
+export async function verifyAuditChain(db: Queryable, batch = 5000): Promise<string | null> {
+  return (await walk(db, { seq: '0', hash: null }, batch)).broken;
+}
+
+export interface AuditVerification { broken: string | null; checked: number; mode: 'full' | 'incremental'; checkpointSeq: string | null }
+/**
+ * Routine verification: re-checks only what was added since the last checkpoint, plus the checkpoint row itself, then records a new checkpoint.
+ * It cannot see damage to rows BEFORE the checkpoint: that is what the periodic full pass is for. With no checkpoint it does a full pass.
+ * A checkpoint is written only after a clean pass, and the first break is never checkpointed over.
+ */
+export async function verifyAuditIncremental(db: Queryable, opts: { full?: boolean; batch?: number } = {}): Promise<AuditVerification> {
+  const batch = opts.batch ?? 5000;
+  const cp = (await db.query<{ seq: string; hash: string }>('SELECT seq, hash FROM audit_checkpoint ORDER BY seq DESC LIMIT 1')).rows[0];
+  let from: { seq: string; hash: string | null } = { seq: '0', hash: null }; let mode: 'full' | 'incremental' = 'full';
+  if (cp && !opts.full) {
+    const row = (await db.query<Row>('SELECT * FROM audit_event WHERE seq = $1', [cp.seq])).rows[0];
+    if (!row || row.hash !== cp.hash || computeHash(row.prev_hash, bodyOf(row)) !== row.hash) return { broken: cp.seq, checked: 0, mode: 'incremental', checkpointSeq: cp.seq };   // the event a checkpoint vouched for has changed or gone
+    from = { seq: cp.seq, hash: cp.hash }; mode = 'incremental';
+  }
+  const r = await walk(db, from, batch);
+  if (r.broken === null && r.last.hash !== null && r.last.seq !== cp?.seq) {
+    await db.query('INSERT INTO audit_checkpoint (seq, hash, full_check) VALUES ($1,$2,$3) ON CONFLICT (seq) DO NOTHING', [r.last.seq, r.last.hash, mode === 'full']);
+  }
+  return { broken: r.broken, checked: r.checked, mode, checkpointSeq: r.broken === null ? r.last.seq : (cp?.seq ?? null) };
 }

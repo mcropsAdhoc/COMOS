@@ -162,3 +162,6 @@ See `docs/decisions/0010-m8-liquidity-auction.md` and `docs/runbooks/liquidity-a
 
 ## What M9 adds (gap closing)
 Console pages for alerts and readiness, and conformance suites for the stablecoin rail and for liquidity providers. See `docs/decisions/0011-m9-closing-gaps.md` for what is still open.
+
+## What M10 adds
+Paged and checkpointed audit-chain verification (with a daily full pass), two-person-approved stablecoin tolerances, and a console page for auctions and stablecoin tries. See `docs/decisions/0012-m10-audit-checkpoints-and-settings.md`.

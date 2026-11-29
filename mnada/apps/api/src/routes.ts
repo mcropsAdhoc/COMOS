@@ -13,6 +13,7 @@ import { countsByState, listBatches, listBeneficiaries, listMemberships, listOrg
 import { addMembership, setRiskTier } from './organisations.js';
 import { screenSubject } from './screening.js';
 import { approveResidualAfterFxMove } from './netting.js';
+import { confirmStablecoinSetting, enterStablecoinSetting, stablecoinLimits } from './stablecoin-settings.js';
 import { confirmProviderApproval, enterProviderApproval, getAuction, openAuction, revokeProviderApproval } from './auction.js';
 import { paymentReference, requote } from './settlement.js';
 import { loadQuote } from './quotes.js';
@@ -261,8 +262,19 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     route({ method: 'POST', path: '/v1/ops/netting-batches/:id/auction', summary: 'Open a sealed-bid liquidity auction for a residual that has not been sent (needs the auction enabled and approved providers)', roles: ['mnada_operations'], write: true },
     async (req, _b, p) => { idemKey(req); return { status: 201, data: await openAuction(sd2, p, id.parse(req.params).id) }; });
   }
+  route({ method: 'GET', path: '/v1/ops/auctions', summary: 'Recent auctions (bid amounts stay hidden until the deadline)', roles: [...STAFF] },
+  async () => ({ data: { items: (await db.query("SELECT a.id, a.batch_id, a.state, a.deadline, a.amount, a.creditor_currency, a.debtor_currency, a.winner_adapter, a.winning_debit, (SELECT count(*)::int FROM auction_bid b WHERE b.auction_id = a.id) AS bids FROM auction a ORDER BY a.created_at DESC LIMIT 50")).rows } }));
+  route({ method: 'GET', path: '/v1/ops/stablecoin-attempts', summary: 'Recent stablecoin tries and how each ended', roles: [...STAFF] },
+  async () => ({ data: { items: (await db.query("SELECT a.id, t.batch_id, a.seq, a.rail, a.adapter_key, a.token, a.outcome, a.reason, a.created_at, a.resolved_at FROM settlement_attempt a JOIN settlement_transfer t ON t.id = a.transfer_id ORDER BY a.created_at DESC LIMIT 50")).rows } }));
   route({ method: 'GET', path: '/v1/ops/auctions/:id', summary: 'An auction: bid amounts stay hidden until the deadline has passed', roles: [...STAFF] },
   async (req) => { const a = await getAuction(db, id.parse(req.params).id); if (!a) throw Object.assign(new Error('auction not found'), { statusCode: 404 }); return { data: a }; });
+  route({ method: 'POST', path: '/v1/admin/stablecoin-settings', summary: 'Enter the stablecoin peg tolerance and confirm time (step 1 of 2)', roles: ['administrator'], write: true,
+    body: z.object({ maxDepegBps: z.number().int().min(1).max(500), confirmSeconds: z.number().int().min(60).max(86_400), validFrom: z.coerce.date(), reason: z.string().min(10).max(500) }) },
+  async (_req, body, p) => ({ status: 201, data: { id: await enterStablecoinSetting(db, p, body), status: 'awaiting_confirmation' } }));
+  route({ method: 'POST', path: '/v1/admin/stablecoin-settings/:id/confirm', summary: 'Confirm stablecoin settings (step 2 of 2, a different administrator)', roles: ['administrator'], write: true },
+  async (req, _b, p) => { await confirmStablecoinSetting(db, p, id.parse(req.params).id); return { data: { status: 'confirmed' } }; });
+  route({ method: 'GET', path: '/v1/ops/stablecoin-settings', summary: 'The stablecoin tolerances in force, and where they come from', roles: [...STAFF] },
+  async () => ({ data: await stablecoinLimits({ db, ...(deps.settlement ?? {}) }) }));
   route({ method: 'POST', path: '/v1/admin/liquidity-providers', summary: 'Enter approval of a liquidity provider for a currency pair (step 1 of 2)', roles: ['administrator'], write: true,
     body: z.object({ adapterKey: z.string().regex(/^[a-z0-9-]{1,64}$/), debtorCurrency: z.enum(CURRENCY_CODES as [string, ...string[]]), creditorCurrency: z.enum(CURRENCY_CODES as [string, ...string[]]), reference: z.string().min(1), evidenceFile: z.string().min(1), validFrom: z.coerce.date(), validTo: z.coerce.date() }) },
   async (_req, body, p) => ({ status: 201, data: { id: await enterProviderApproval(db, p, { ...body, debtorCurrency: body.debtorCurrency as never, creditorCurrency: body.creditorCurrency as never }), status: 'awaiting_confirmation' } }));

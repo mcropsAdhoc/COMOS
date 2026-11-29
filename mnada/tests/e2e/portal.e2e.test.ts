@@ -224,6 +224,9 @@ describe('the portal and console, in a real browser, against the real API and si
       expect(text).toContain('Not ready'); expect(text).toMatch(/simulators/);
       expect(text).toMatch(/Not possible in this build/);                       // live mode does not exist
       expect(text).not.toMatch(/ready for live money\s*[:.]?\s*yes/i);
+      await ops.goto('/console/liquidity');
+      const liq = await ops.innerText('main');
+      expect(liq).toContain('Stablecoin limits in force'); expect(liq).toMatch(/50 bps/); expect(liq).toMatch(/No auctions yet/);
       const maker = await as({ sub: 'maker-1', roles: ['business_maker'], org: orgId });
       await maker.goto('/console/readiness');
       expect(await maker.innerText('main')).not.toContain('Not possible in this build');   // closed to businesses

@@ -6,6 +6,7 @@ import type pg from 'pg';
 import { currencyAccounts, poolFor } from './accounts.js';
 import { appendAudit } from './audit.js';
 import { closeDueAuctions } from './auction.js';
+import { stablecoinLimits } from './stablecoin-settings.js';
 import type { Principal } from './auth.js';
 import { requireRole } from './authz.js';
 import { type Db, withTransaction } from './db.js';
@@ -288,7 +289,7 @@ async function instructStablecoin(d: SettlementDeps, st: ST, req: PayoutRequest,
   if (!(rail.capabilities().tokens ?? []).includes(tok)) return back(`the provider does not support ${tok}`);
   let price: string;
   try { price = (await rail.quote(tok)).price; } catch { return 'blocked'; }   // provider quiet: nothing sent, the sweep asks again
-  const dev = pegDeviationBps(price); const limit = BigInt(d.stablecoinMaxDepegBps ?? 50);
+  const dev = pegDeviationBps(price); const limit = BigInt((await stablecoinLimits(d)).maxDepegBps);
   if (dev > limit) {
     await withTransaction(d.db, (tx) => raise(tx, 'stablecoin_depeg', { batch: batchId, token: tok, price, deviationBps: dev.toString(), limitBps: limit.toString(), action: 'not sent; falling back to bank' }, key('depeg', batchId)));
     return back(`${tok} is ${dev} bps from its peg (limit ${limit})`);
@@ -367,7 +368,7 @@ async function resolveStablecoin(d: SettlementDeps, st: ST): Promise<boolean> {
   if (status.kind === 'failed') return fallbackToBank(d, st, 'failed', `stablecoin transfer failed: ${status.reason}`);
   if (status.kind === 'succeeded' || status.kind === 'not_found') return settleFromStatus(d, st.batch_id, status);
   // pending: has it taken too long, or has the token lost its peg while the money is on the chain?
-  const limit = BigInt(d.stablecoinMaxDepegBps ?? 50);
+  const limits = await stablecoinLimits(d); const limit = BigInt(limits.maxDepegBps);
   const tok = (await d.db.query<{ token: string | null }>("SELECT token FROM settlement_attempt WHERE transfer_id=$1 AND outcome='in_flight'", [st.id])).rows[0]?.token;
   if (tok) {
     try {
@@ -376,7 +377,7 @@ async function resolveStablecoin(d: SettlementDeps, st: ST): Promise<boolean> {
     } catch { /* a quiet provider is not a depeg */ }
   }
   const age = st.submitted_at ? ((d.clock?.() ?? new Date()).getTime() - st.submitted_at.getTime()) / 1000 : 0;
-  if (age < (d.stablecoinConfirmSeconds ?? 900)) return false;
+  if (age < limits.confirmSeconds) return false;
   let c;
   try { c = await rail.cancel(st.idempotency_key); } catch { return false; }
   if (c === 'cancelled') return fallbackToBank(d, st, 'cancelled', 'not confirmed in time; the provider confirmed it will not execute');

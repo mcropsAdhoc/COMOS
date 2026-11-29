@@ -2,6 +2,7 @@ import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { confirmApproval, enterApproval, revokeApproval } from './approvals.js';
 import { runIntegrity } from './integrity.js';
+import { confirmStablecoinSetting, enterStablecoinSetting } from './stablecoin-settings.js';
 import { getBatch, pegDeviationBps, settleResiduals } from './netting.js';
 import type { SettlementDeps } from './settlement.js';
 import { reconcileStatements } from './statements.js';
@@ -49,7 +50,7 @@ describe.skipIf(!TEST_DB_URL)('M7: the stablecoin leg of a residual transfer, an
   /** The sweep a few times over: plan, instruct, the partner finishes, resolve. A fallback takes one extra turn. */
   const drive = async () => { for (let i = 0; i < 4; i++) await h.settleAll(); };
 
-  beforeAll(async () => { h = await createFlowHarness(); ({ db, ug, ke, d } = h); stuckD = { ...d, stablecoinConfirmSeconds: -1 }; await configure(); });
+  beforeAll(async () => { h = await createFlowHarness(); ({ db, ug, ke, d } = h); stuckD = { ...d, clock: () => new Date(Date.now() + 3_600_000) } /* an hour later: past the confirm time, whatever the approved setting is */; await configure(); });
   afterAll(async () => { h.restoreRates(); await h.drop(); });
   const newBatch = async (amount = 10_000_000n) => { await h.pay('ugke', amount); const [b] = await h.net(); return b!; };
 
@@ -108,6 +109,20 @@ describe.skipIf(!TEST_DB_URL)('M7: the stablecoin leg of a residual transfer, an
     expect(ug.stablecoinCalls).toHaveLength(calls);
     expect(await transfer(b.id)).toMatchObject({ rail: 'bank', fallback_from: 'stablecoin', state: 'succeeded' });
     expect((await h.exceptionsOf('stablecoin_depeg')).at(-1)).toMatchObject({ batch: b.id, deviationBps: '100' });
+  });
+
+  it('a tolerance two administrators approved overrides the deployment default', async () => {
+    const calls = ug.stablecoinCalls.length;
+    const id = await enterStablecoinSetting(db, admin1, { maxDepegBps: 5, confirmSeconds: 900, validFrom: new Date(Date.now() - 1000), reason: 'tight while the corridor is new' });
+    await confirmStablecoinSetting(db, admin2, id);
+    const b = await newBatch();
+    ug.setPeg('0.9990');   // 10 bps off: fine at the default 50, too far at the approved 5
+    await drive();
+    ug.setPeg('1.0000');
+    expect(ug.stablecoinCalls).toHaveLength(calls);
+    expect(await transfer(b.id)).toMatchObject({ rail: 'bank', fallback_from: 'stablecoin', state: 'succeeded' });
+    const loose = await enterStablecoinSetting(db, admin1, { maxDepegBps: 50, confirmSeconds: 900, validFrom: new Date(Date.now() - 500), reason: 'back to the standard tolerance' });
+    await confirmStablecoinSetting(db, admin2, loose);
   });
 
   it('a chain failure in flight falls back to bank WITHOUT paying twice', async () => {

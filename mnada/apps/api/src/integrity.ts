@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { verifyAuditChain } from './audit.js';
+import { verifyAuditIncremental } from './audit.js';
 import type { Db } from './db.js';
 import { balanceMismatches, unbalancedJournals } from './ledger.js';
 
@@ -15,14 +15,20 @@ const TERMINAL = "('PAID','RECONCILED','REFUNDED','REJECTED','EXPIRED')";
  * restored backup must answer yes to, and the question a daily job asks of the live system. Every check is read-only and names
  * the records at fault (ids only) so a person can start from them.
  */
-export async function runIntegrity(db: Db, opts: { migrationsDir?: string } = {}): Promise<IntegrityReport> {
+/** `audit: 'incremental'` re-checks only new audit events (routine); the default re-checks the whole chain. Run a full pass regularly. */
+export async function runIntegrity(db: Db, opts: { migrationsDir?: string; audit?: 'full' | 'incremental' } = {}): Promise<IntegrityReport> {
   const t0 = Date.now();
   const ids = async (sql: string): Promise<string[]> => (await db.query<{ id: string }>(`${sql} LIMIT 20`)).rows.map((r) => r.id);
   const checks: IntegrityCheck[] = [];
   const add = (name: string, offenders: string[], note: string) => checks.push({ name, ok: offenders.length === 0, offenders, note });
 
-  const broken = await verifyAuditChain(db);
-  add('audit_chain', broken === null ? [] : [`seq ${broken}`], 'every audit event links to the one before it and its hash still matches its content');
+  if (opts.audit === 'incremental') {
+    const v = await verifyAuditIncremental(db, { full: false });
+    add('audit_chain', v.broken === null ? [] : [`seq ${v.broken}`], `${v.mode === 'full' ? 'whole chain' : `${v.checked} new events`} re-verified: every audit event links to the one before it and its hash still matches its content`);
+  } else {
+    const v = await verifyAuditIncremental(db, { full: true });
+    add('audit_chain', v.broken === null ? [] : [`seq ${v.broken}`], `whole chain re-verified (${v.checked} events): every audit event links to the one before it and its hash still matches its content`);
+  }
   add('journals_balance', await unbalancedJournals(db), 'every journal sums to zero in every currency');
   add('stored_balances_match_entries', (await balanceMismatches(db)).map((m) => m.accountId), 'each stored balance equals the sum of its entries, rebuilt from scratch');
   add('pools_never_overdrawn', await ids(`SELECT p.id FROM pool_account p JOIN ledger_balance lb ON lb.account_id = p.ledger_account_id

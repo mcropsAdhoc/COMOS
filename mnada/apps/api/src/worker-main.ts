@@ -34,6 +34,9 @@ const RECONCILE_EVERY = every('RECONCILE_EVERY_SECONDS', 86_400); // daily, per 
 const notifier = config.ALERT_WEBHOOK_URL ? new WebhookNotifier(config.ALERT_WEBHOOK_URL, config.ALERT_WEBHOOK_SECRET) : new LogNotifier();
 const ALERTS_EVERY = every('ALERTS_EVERY_SECONDS', 30);
 const INTEGRITY_EVERY = every('INTEGRITY_EVERY_SECONDS', 3600);
+/** Routine checks read only new audit events; the whole chain is re-verified this often, because a change to an old row is invisible to the routine check. */
+const FULL_AUDIT_EVERY = every('FULL_AUDIT_EVERY_SECONDS', 86_400);
+let lastFullAudit = 0;
 
 let stop = false;
 process.on('SIGTERM', () => { stop = true; });
@@ -49,7 +52,7 @@ while (!stop) {
     lastReconcile = Date.now();
   }
   // Watching itself: what needs a person is evaluated, de-duplicated and sent here, so a stuck payment is noticed even when nobody is looking at a screen.
-  if (Date.now() - lastIntegrity > INTEGRITY_EVERY) { await runIntegrity(db).then((r) => recordIntegrity(db, r)).catch((e) => console.error('integrity check could not run', e instanceof Error ? e.message : e)); lastIntegrity = Date.now(); }
+  if (Date.now() - lastIntegrity > INTEGRITY_EVERY) { await runIntegrity(db, { audit: Date.now() - lastFullAudit > FULL_AUDIT_EVERY ? 'full' : 'incremental' }).then((r) => { if (r.checks.find((c) => c.name === 'audit_chain')?.note.startsWith('whole chain')) lastFullAudit = Date.now(); return r; }).then((r) => recordIntegrity(db, r)).catch((e) => console.error('integrity check could not run', e instanceof Error ? e.message : e)); lastIntegrity = Date.now(); }
   if (Date.now() - lastAlerts > ALERTS_EVERY) { await syncAlerts(db, notifier).catch((e) => console.error('alert evaluation failed', e instanceof Error ? e.message : e)); lastAlerts = Date.now(); }
   if (done + failed === 0) await new Promise((r) => setTimeout(r, 1000));
 }
