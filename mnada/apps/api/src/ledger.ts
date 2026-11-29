@@ -195,3 +195,19 @@ export async function consumeReservation(tx: Queryable, reservationId: string, p
   }
   return posted;
 }
+
+export interface AsOfBalance { code: string; currency: string; balance: bigint; kind: string }
+/**
+ * What the books said at a past moment, rebuilt from the append-only journals: every entry in a journal created at or before `at`, summed per account.
+ * Exact, because entries are never changed or removed (R6). It answers "what was true then", from the data as it is NOW: it cannot recover rows that have since
+ * been lost, and it is not point-in-time recovery of the database. Pool balances here are positions at partners, as at the time.
+ */
+export async function balancesAsOf(q: Queryable, at: Date): Promise<AsOfBalance[]> {
+  const r = await q.query<{ code: string; currency: string; kind: string; balance: string }>(
+    `SELECT a.code, a.currency, a.kind, COALESCE(sum(e.amount), 0)::text AS balance
+       FROM ledger_account a
+       LEFT JOIN entry e ON e.account_id = a.id AND EXISTS (SELECT 1 FROM journal j WHERE j.id = e.journal_id AND j.created_at <= $1)
+      WHERE a.created_at <= $1 OR EXISTS (SELECT 1 FROM entry e2 JOIN journal j2 ON j2.id = e2.journal_id WHERE e2.account_id = a.id AND j2.created_at <= $1)
+      GROUP BY a.code, a.currency, a.kind ORDER BY a.code`, [at]);
+  return r.rows.map((x) => ({ code: x.code, currency: x.currency.trim(), kind: x.kind, balance: BigInt(x.balance) }));
+}

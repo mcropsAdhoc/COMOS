@@ -13,6 +13,7 @@ import { countsByState, listBatches, listBeneficiaries, listMemberships, listOrg
 import { addMembership, setRiskTier } from './organisations.js';
 import { screenSubject } from './screening.js';
 import { approveResidualAfterFxMove } from './netting.js';
+import { balancesAsOf } from './ledger.js';
 import { confirmAttemptClosure, listClosures, proposeAttemptClosure } from './attempt-closure.js';
 import { confirmStablecoinSetting, enterStablecoinSetting, stablecoinLimits } from './stablecoin-settings.js';
 import { confirmProviderApproval, enterProviderApproval, getAuction, openAuction, revokeProviderApproval } from './auction.js';
@@ -280,6 +281,13 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   async (_req, body, p) => ({ status: 201, data: { id: await enterStablecoinSetting(db, p, body), status: 'awaiting_confirmation' } }));
   route({ method: 'POST', path: '/v1/admin/stablecoin-settings/:id/confirm', summary: 'Confirm stablecoin settings (step 2 of 2, a different administrator)', roles: ['administrator'], write: true },
   async (req, _b, p) => { await confirmStablecoinSetting(db, p, id.parse(req.params).id); return { data: { status: 'confirmed' } }; });
+  route({ method: 'GET', path: '/v1/ops/ledger/as-of', summary: 'What the books said at a past moment (rebuilt from the append-only journals; not a database recovery)', roles: [...STAFF] },
+  async (req) => {
+    const q = z.object({ at: z.iso.datetime() }).parse(req.query); const at = new Date(q.at);
+    if (at.getTime() > Date.now() + 1000) throw Object.assign(new Error('the books can be read as of a past moment, not a future one'), { statusCode: 400 });
+    const rows = await balancesAsOf(db, at);
+    return { data: { at: at.toISOString(), accounts: rows.map((r) => ({ code: r.code, currency: r.currency, kind: r.kind, balance: r.balance.toString() })) } };
+  });
   route({ method: 'GET', path: '/v1/ops/stablecoin-settings', summary: 'The stablecoin tolerances in force, and where they come from', roles: [...STAFF] },
   async () => ({ data: await stablecoinLimits({ db, ...(deps.settlement ?? {}) }) }));
   route({ method: 'POST', path: '/v1/admin/liquidity-providers', summary: 'Enter approval of a liquidity provider for a currency pair (step 1 of 2)', roles: ['administrator'], write: true,

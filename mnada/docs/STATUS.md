@@ -11,6 +11,9 @@ Mnada coordinates cross-border B2B settlement between licensed partners: it nets
 ## Mocks
 Everything not yet confirmed has a labelled mock (partner banks over the wire protocol, a key service, a pager) except the things that must be real documents. See `docs/mocks.md` and decision 0015.
 
+## Reading the past
+`GET /v1/ops/ledger/as-of?at=` rebuilds the books as they stood at a past moment (decision 0016). It is not database recovery.
+
 ## What exists
 | Area | Where |
 |---|---|

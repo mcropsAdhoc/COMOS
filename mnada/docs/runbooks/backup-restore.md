@@ -22,3 +22,6 @@ Measured on the dev dataset: see `docs/load/last-run.json` and the drill output 
 2. Restore to a NEW database; run integrity checks; compare with the last known counts.
 3. Switch connections; re-run reconciliation for every partner (statements are the truth about partners).
 4. Anything between the backup and the incident is recovered from partner statements and the outbox, never invented.
+
+## Reading the books as of a past moment (not a recovery)
+`GET /v1/ops/ledger/as-of?at=<ISO time>` (staff) rebuilds every account balance as it stood at that moment from the append-only journals. Use it to answer "what did the books say at 14:05 yesterday?", to settle a dispute about a position, or to check a partner statement for a past day. It is exact because journals are never changed. It is **not** point-in-time recovery: it reads the data as it exists now, so it cannot bring back rows that were lost, and it says nothing about tables other than the ledger.
