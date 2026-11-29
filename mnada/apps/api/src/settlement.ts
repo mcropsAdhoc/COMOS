@@ -28,6 +28,10 @@ export interface SettlementDeps {
   maxRateAgeSeconds?: number;
   /** A residual transfer is parked for review if the currency moves more than this since netting (default 100 bps). */
   fxToleranceBps?: number;
+  /** A stablecoin leg is not sent, and one in flight raises an alert, if the token's price is further than this from 1 (default 50 bps). */
+  stablecoinMaxDepegBps?: number;
+  /** A stablecoin leg that has not confirmed after this long is asked to cancel; only a confirmed cancel allows the bank fallback (default 900). */
+  stablecoinConfirmSeconds?: number;
   /** Test seam: called at named points right after a commit and before an external call, so a test can simulate a crash there. */
   hook?: (point: 'after-collection-commit' | 'after-instruct-commit') => void;
 }

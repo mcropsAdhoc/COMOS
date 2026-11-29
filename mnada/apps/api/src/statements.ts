@@ -64,6 +64,11 @@ export async function reconcileStatements(d: SettlementDeps, adapterKey: string,
     for (const l of open.rows) {
       const exp = await expectedFor(tx, adapterKey, l.external_ref);
       const theirs = { direction: l.direction, amount: l.amount, currency: l.currency.trim() };
+      if (!exp) {
+        // A line for a try we had CLOSED as not paid means the partner paid after all: with a fallback in place, that is a double payment.
+        const ended = (await tx.query("SELECT id FROM settlement_attempt WHERE adapter_key=$1 AND external_ref=$2 AND outcome IN ('failed','cancelled')", [adapterKey, l.external_ref])).rows[0];
+        if (ended) { await mark(tx, l.id, 'exception'); await raise(tx, 'paid_after_attempt_ended', null, { adapterKey, externalRef: l.external_ref, attempt: ended.id, direction: l.direction, amount: l.amount, currency: l.currency.trim() }, key('paidafter', adapterKey, l.external_ref)); exceptions++; continue; }
+      }
       if (!exp) { await mark(tx, l.id, 'exception'); await raise(tx, 'unknown_statement_line', null, { adapterKey, externalRef: l.external_ref, ...theirs }, key('unk', adapterKey, l.external_ref)); exceptions++; continue; }
       if (!exp.final) { await mark(tx, l.id, 'exception'); await raise(tx, 'statement_ahead_of_ledger', exp.paymentId, { adapterKey, externalRef: l.external_ref, kind: exp.kind, ...theirs }, key('ahead', adapterKey, l.external_ref)); exceptions++; continue; }
       if (exp.direction !== l.direction || exp.currency !== theirs.currency || exp.amount !== BigInt(l.amount)) {

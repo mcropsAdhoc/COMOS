@@ -16,6 +16,15 @@ import type { SettlementDeps } from './settlement.js';
 
 const key = (...p: string[]) => p.join(':');
 
+/** How far a token's price is from 1, in basis points, rounded up. Decimal text only: no floating point near money. */
+export function pegDeviationBps(price: string): bigint {
+  if (!/^\d+(\.\d+)?$/.test(price)) throw new Error(`bad token price ${price}`);
+  const [whole = '0', frac = ''] = price.split('.');
+  const den = 10n ** BigInt(frac.length); const num = BigInt(whole + frac);
+  const diff = num > den ? num - den : den - num;
+  return (diff * 10_000n + den - 1n) / den;
+}
+
 export interface BatchView {
   id: string; partnerA: string; partnerB: string; currencyA: CurrencyCode; currencyB: CurrencyCode;
   state: string; grossAtoB: bigint; grossBtoA: bigint; offset: bigint; residual: bigint; offsetBps: number;
@@ -191,14 +200,14 @@ export async function planResidual(d: SettlementDeps, batchId: string): Promise<
   return 'planned';
 }
 
-interface ST { id: string; batch_id: string; rail: string; debtor_adapter: string; creditor_adapter: string; debtor_currency: string; creditor_currency: string; amount: string; debtor_position: string; estimated_debit: string; fx_tolerance_bps: number; idempotency_key: string; external_ref: string | null; state: string; attempts: number }
+interface ST { id: string; batch_id: string; rail: string; debtor_adapter: string; creditor_adapter: string; debtor_currency: string; creditor_currency: string; amount: string; debtor_position: string; estimated_debit: string; fx_tolerance_bps: number; idempotency_key: string; external_ref: string | null; state: string; attempts: number; fallback_from: string | null; submitted_at: Date | null }
 const getST = async (q: Db | pg.PoolClient, batchId: string) => (await q.query<ST>('SELECT * FROM settlement_transfer WHERE batch_id=$1', [batchId])).rows[0] ?? null;
 
 /**
  * Instructs the residual transfer. Immediately before sending it re-checks (1) the FX estimate against what netting saw,
  * (2) that the debtor can fund it, and (3) policy, again (R2). A sharp currency move parks the transfer for a human.
  */
-export async function instructResidual(d: SettlementDeps, batchId: string): Promise<'instructed' | 'review' | 'blocked' | 'noop'> {
+export async function instructResidual(d: SettlementDeps, batchId: string): Promise<'instructed' | 'review' | 'blocked' | 'noop' | 'fell_back'> {
   const st = await getST(d.db, batchId);
   if (!st || st.state !== 'pending' || st.external_ref) return 'noop';
   const t = d.clock?.() ?? new Date();
@@ -224,15 +233,20 @@ export async function instructResidual(d: SettlementDeps, batchId: string): Prom
   // (3) policy again, on a fresh snapshot, immediately before the instruction
   const debMeta = await partnerMeta(d.db, st.debtor_adapter); const crMeta = await partnerMeta(d.db, st.creditor_adapter);
   const dec = evaluate({ sourceCountry: debMeta.country, destinationCountry: crMeta.country, rail: st.rail as 'bank', amount: money(BigInt(st.debtor_position), debCcy), organisationRiskTier: 'n/a', at: t, purpose: 'rebalancing' }, await loadSnapshot(d.db));
+  if (!dec.allowed && st.rail === 'stablecoin') {   // an approval was removed or lapsed: nothing was sent, so the bank rail takes over
+    await except('policy_blocked', { reasons: dec.reasons, policyVersion: dec.policyVersion, estimate2: est2.toString(), rail: 'stablecoin', action: 'falling back to bank' });
+    return (await fallbackToBank(d, st, 'cancelled', `policy no longer allows stablecoin: ${dec.reasons.join('; ')}`)) ? 'fell_back' : 'blocked';
+  }
   if (!dec.allowed) { await except('policy_blocked', { reasons: dec.reasons, policyVersion: dec.policyVersion, estimate2: est2.toString() }); return 'blocked'; }
   const account = await currentPartnerAccount(d.db, d.fieldKeys, st.creditor_adapter, crCcy);
   if (!account) { await except('partner_account_missing', { partner: st.creditor_adapter }); return 'blocked'; }
 
   const req: PayoutRequest = {
-    paymentId: batchId, amount: money(credited, crCcy), debitCurrency: debCcy, purpose: 'netting_residual', reference: `MN-NET-${batchId.slice(0, 8)}`,
+    paymentId: batchId, amount: money(credited, crCcy), debitCurrency: debCcy, purpose: 'netting_residual', reference: `MN-NET-${batchId.slice(0, 8)}`, rail: st.rail as 'bank' | 'papss' | 'stablecoin',
     originator: { name: debMeta.name, country: debMeta.country, registrationNumber: debMeta.licence },
     beneficiary: { name: crMeta.name, country: crMeta.country, payoutMethod: 'bank', accountDetails: { ...account, adapter_key: st.creditor_adapter } },
   };
+  if (st.rail === 'stablecoin') return instructStablecoin(d, st, req, debMeta.country, crMeta.country);
   let res;
   try { res = await d.adapters.payout(st.debtor_adapter).instruct(req, st.idempotency_key); }
   catch (e) { await d.db.query('UPDATE settlement_transfer SET attempts = attempts + 1, last_error = $2 WHERE id = $1', [st.id, e instanceof Error ? e.message : 'error']); return 'instructed'; } // unknown: resolved by status, never re-sent blindly
@@ -249,10 +263,126 @@ export async function instructResidual(d: SettlementDeps, batchId: string): Prom
   return 'instructed';
 }
 
+
+// ---------------------------------------------------------------- the stablecoin leg (M7)
+
+/**
+ * Sends the residual over the provider's stablecoin rail. Order matters, and every step before the call can still change the route:
+ * token approved for the corridor -> provider supports it -> price near the peg -> commit the intent (the database re-checks R2 here)
+ * -> call the provider -> record the answer. Anything that stops the send BEFORE the call falls back to the bank rail at once, because
+ * nothing was sent. Anything after the call is resolved by asking the provider with our key, never by sending again.
+ */
+async function instructStablecoin(d: SettlementDeps, st: ST, req: PayoutRequest, srcCountry: string, dstCountry: string): Promise<'instructed' | 'blocked' | 'fell_back'> {
+  const batchId = st.batch_id;
+  const rail = d.adapters.stablecoin(st.debtor_adapter);
+  const back = async (why: string): Promise<'fell_back' | 'blocked'> => (await fallbackToBank(d, st, 'cancelled', why)) ? 'fell_back' : 'blocked';
+  const tok = (await d.db.query<{ approved_stablecoin_token: string | null }>('SELECT approved_stablecoin_token FROM corridor WHERE source_country=$1 AND destination_country=$2', [srcCountry, dstCountry])).rows[0]?.approved_stablecoin_token;
+  if (!tok) return back('no approved token for this corridor');
+  if (!(rail.capabilities().tokens ?? []).includes(tok)) return back(`the provider does not support ${tok}`);
+  let price: string;
+  try { price = (await rail.quote(tok)).price; } catch { return 'blocked'; }   // provider quiet: nothing sent, the sweep asks again
+  const dev = pegDeviationBps(price); const limit = BigInt(d.stablecoinMaxDepegBps ?? 50);
+  if (dev > limit) {
+    await withTransaction(d.db, (tx) => raise(tx, 'stablecoin_depeg', { batch: batchId, token: tok, price, deviationBps: dev.toString(), limitBps: limit.toString(), action: 'not sent; falling back to bank' }, key('depeg', batchId)));
+    return back(`${tok} is ${dev} bps from its peg (limit ${limit})`);
+  }
+  // commit the intent. The database refuses it if R2 no longer holds.
+  let attemptId: string;
+  try {
+    attemptId = await withTransaction(d.db, async (tx) => {
+      const r = await tx.query<{ id: string }>(
+        `INSERT INTO settlement_attempt (transfer_id, seq, rail, adapter_key, idempotency_key, token)
+         VALUES ($1, (SELECT COALESCE(max(seq),0)+1 FROM settlement_attempt WHERE transfer_id=$1), 'stablecoin', $2, $3, $4) RETURNING id`, [st.id, st.debtor_adapter, st.idempotency_key, tok]);
+      await tx.query("UPDATE settlement_transfer SET attempts = attempts + 1, submitted_at = now() WHERE id=$1", [st.id]);
+      return r.rows[0]!.id;
+    });
+  } catch (e) {
+    if (e instanceof Error && /R2:/.test(e.message)) return back(e.message);
+    throw e;
+  }
+  let res;
+  try { res = await rail.instruct({ ...req, rail: 'stablecoin', token: tok }, st.idempotency_key); }
+  catch (e) { await d.db.query('UPDATE settlement_transfer SET last_error = $2 WHERE id = $1', [st.id, e instanceof Error ? e.message : 'error']); return 'instructed'; }   // unknown: resolved by status, never re-sent
+  if (res.kind === 'rejected') {
+    await withTransaction(d.db, (tx) => tx.query("UPDATE settlement_attempt SET outcome='failed', reason=$2, resolved_at=now() WHERE id=$1", [attemptId, res.reason]));
+    return back(`provider rejected the stablecoin transfer: ${res.reason}`);
+  }
+  await withTransaction(d.db, async (tx) => {
+    await tx.query('UPDATE settlement_attempt SET external_ref=$2 WHERE id=$1', [attemptId, res.externalRef]);
+    await tx.query("UPDATE settlement_transfer SET external_ref=$2, state='submitted' WHERE id=$1", [st.id, res.externalRef]);
+    await tx.query("UPDATE netting_batch SET state='residual_instructed' WHERE id=$1", [batchId]);
+    await appendAudit(tx, { actorId: 'system', actorRole: null, action: 'netting.stablecoin_instructed', entityType: 'netting_batch', entityId: batchId, payload: { token: tok, price, externalRef: res.externalRef } });
+  });
+  return 'instructed';
+}
+
+/**
+ * Moves a transfer from the stablecoin rail to the bank rail. This is the ONLY place that does it, and it refuses unless every earlier try is
+ * closed as not paid (the database refuses too). It uses a NEW idempotency key, because the provider would answer the old key with the old transfer.
+ * Returns false if there is no allowed bank route: a person must decide, and nothing is sent.
+ */
+async function fallbackToBank(d: SettlementDeps, st: ST, outcome: 'failed' | 'cancelled', reason: string): Promise<boolean> {
+  const t = d.clock?.() ?? new Date();
+  const debMeta = await partnerMeta(d.db, st.debtor_adapter); const crMeta = await partnerMeta(d.db, st.creditor_adapter);
+  const debCcy = st.debtor_currency.trim() as CurrencyCode;
+  const costs = (await d.db.query<{ rail: string; bps: number; fixed: string }>("SELECT rail, bps, fixed FROM rail_cost WHERE rail <> 'stablecoin'")).rows.map((r) => ({ rail: r.rail, bps: r.bps, fixed: BigInt(r.fixed) }));
+  const snapshot = await loadSnapshot(d.db);
+  const allowed = new Set<string>();
+  for (const c of costs) if (evaluate({ sourceCountry: debMeta.country, destinationCountry: crMeta.country, rail: c.rail as 'bank', amount: money(BigInt(st.debtor_position), debCcy), organisationRiskTier: 'n/a', at: t, purpose: 'rebalancing' }, snapshot).allowed) allowed.add(c.rail);
+  const route = chooseRail(BigInt(st.amount), costs, allowed, new Set<string>(d.adapters.payout(st.debtor_adapter).capabilities().rails));
+  if (!route) {
+    await withTransaction(d.db, (tx) => raise(tx, 'stablecoin_failed_no_fallback', { batch: st.batch_id, reason, note: 'no allowed bank route; nothing was sent' }, key('nofallback', st.batch_id)));
+    await d.db.query("UPDATE netting_batch SET state='needs_attention' WHERE id=$1 AND state NOT IN ('settled')", [st.batch_id]);
+    return false;
+  }
+  return withTransaction(d.db, async (tx) => {
+    const cur = (await tx.query<ST>('SELECT * FROM settlement_transfer WHERE id=$1 FOR UPDATE', [st.id])).rows[0]!;
+    if (cur.rail !== 'stablecoin' || cur.fallback_from) return false;   // already handled
+    const closed = await tx.query("UPDATE settlement_attempt SET outcome=$2, reason=$3, resolved_at=now() WHERE transfer_id=$1 AND outcome='in_flight'", [st.id, outcome, reason]);
+    const hasStable = (await tx.query("SELECT 1 FROM settlement_attempt WHERE transfer_id=$1 AND rail='stablecoin'", [st.id])).rowCount;
+    if (!closed.rowCount && !hasStable) {   // nothing was ever committed to the provider: record that the stablecoin try ended unsent, so the history is complete
+      await tx.query(`INSERT INTO settlement_attempt (transfer_id, seq, rail, adapter_key, idempotency_key, outcome, reason, resolved_at)
+        VALUES ($1, (SELECT COALESCE(max(seq),0)+1 FROM settlement_attempt WHERE transfer_id=$1), 'stablecoin', $2, $3, 'cancelled', $4, now()) ON CONFLICT (idempotency_key) DO NOTHING`, [st.id, st.debtor_adapter, `${st.idempotency_key}:unsent`, reason]);
+    }
+    await tx.query("UPDATE settlement_transfer SET rail=$2, idempotency_key=$3, external_ref=NULL, state='pending', attempts=0, fallback_from='stablecoin', last_error=$4, submitted_at=NULL WHERE id=$1",
+      [st.id, route.rail, key('residual', st.batch_id, 'fallback'), reason]);
+    await tx.query("UPDATE netting_batch SET state='residual_pending' WHERE id=$1", [st.batch_id]);
+    await appendAudit(tx, { actorId: 'system', actorRole: null, action: 'netting.stablecoin_fallback', entityType: 'netting_batch', entityId: st.batch_id, payload: { reason, previousAttempt: outcome, newRail: route.rail } });
+    return true;
+  });
+}
+
+/** One step for a stablecoin transfer in flight: success settles, a chain failure or a confirmed cancel falls back, a stuck one never falls back unless it is proven cancelled. */
+async function resolveStablecoin(d: SettlementDeps, st: ST): Promise<boolean> {
+  const rail = d.adapters.stablecoin(st.debtor_adapter);
+  let status;
+  try { status = await rail.status({ idempotencyKey: st.idempotency_key, ...(st.external_ref ? { externalRef: st.external_ref } : {}) }); } catch { return false; }
+  if (status.kind === 'failed') return fallbackToBank(d, st, 'failed', `stablecoin transfer failed: ${status.reason}`);
+  if (status.kind === 'succeeded' || status.kind === 'not_found') return settleFromStatus(d, st.batch_id, status);
+  // pending: has it taken too long, or has the token lost its peg while the money is on the chain?
+  const limit = BigInt(d.stablecoinMaxDepegBps ?? 50);
+  const tok = (await d.db.query<{ token: string | null }>("SELECT token FROM settlement_attempt WHERE transfer_id=$1 AND outcome='in_flight'", [st.id])).rows[0]?.token;
+  if (tok) {
+    try {
+      const dev = pegDeviationBps((await rail.quote(tok)).price);
+      if (dev > limit) await withTransaction(d.db, (tx) => raise(tx, 'stablecoin_depeg_in_flight', { batch: st.batch_id, token: tok, deviationBps: dev.toString(), note: 'money is on the chain; nothing is re-sent' }, key('depegflight', st.batch_id)));
+    } catch { /* a quiet provider is not a depeg */ }
+  }
+  const age = st.submitted_at ? ((d.clock?.() ?? new Date()).getTime() - st.submitted_at.getTime()) / 1000 : 0;
+  if (age < (d.stablecoinConfirmSeconds ?? 900)) return false;
+  let c;
+  try { c = await rail.cancel(st.idempotency_key); } catch { return false; }
+  if (c === 'cancelled') return fallbackToBank(d, st, 'cancelled', 'not confirmed in time; the provider confirmed it will not execute');
+  const kind = c === 'too_late' ? 'stablecoin_stuck' : 'residual_unknown';
+  await withTransaction(d.db, (tx) => raise(tx, kind, { batch: st.batch_id, note: c === 'too_late' ? 'unconfirmed after the time limit and cannot be cancelled: it may still pay, so it is NOT sent another way' : 'the provider has no record under our key' }, key(kind, st.batch_id)));
+  return false;
+}
+
 /** Polls the debtor partner for the transfer's outcome and, on confirmed success, posts the closing journal. */
 export async function resolveResidual(d: SettlementDeps, batchId: string): Promise<boolean> {
   const st = await getST(d.db, batchId);
   if (!st || st.state === 'succeeded' || st.state === 'failed' || st.state === 'pending' && st.attempts === 0 && !st.external_ref) return false;
+  if (st.rail === 'stablecoin') return resolveStablecoin(d, st);
   let status;
   try { status = await d.adapters.payout(st.debtor_adapter).status({ idempotencyKey: st.idempotency_key, ...(st.external_ref ? { externalRef: st.external_ref } : {}) }); }
   catch { return false; }
@@ -293,6 +423,7 @@ async function settleFromStatus(d: SettlementDeps, batchId: string, status: Adap
     }
     await closeBatch(tx, b, { creditorSide: b.creditor!, credited, debited: status.debited.amount });
     await tx.query("UPDATE settlement_transfer SET state='succeeded', settled_amount=$2, debited_amount=$3 WHERE id=$1", [cur.id, credited.toString(), status.debited.amount.toString()]);
+    await tx.query("UPDATE settlement_attempt SET outcome='succeeded', resolved_at=now() WHERE transfer_id=$1 AND outcome='in_flight'", [cur.id]);
     await tx.query("UPDATE netting_batch SET state='settled', settled_at=now() WHERE id=$1", [batchId]);
     await appendAudit(tx, { actorId: 'system', actorRole: null, action: 'netting.batch_settled', entityType: 'netting_batch', entityId: batchId,
       payload: { credited: credited.toString(), debited: status.debited.amount.toString(), estimatedDebit: cur.estimated_debit } });

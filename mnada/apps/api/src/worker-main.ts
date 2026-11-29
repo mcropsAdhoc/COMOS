@@ -17,6 +17,7 @@ const db = createPool(config.DATABASE_URL);
 const deps: SettlementDeps = {
   db, adapters: new SimulatedRegistry(), fx: new FxRateSimulator(), screening: new ScreeningSimulator(),
   fieldKeys: new LocalKeyProvider(config.FIELD_ENCRYPTION_KEY),
+  stablecoinMaxDepegBps: config.STABLECOIN_MAX_DEPEG_BPS, stablecoinConfirmSeconds: config.STABLECOIN_CONFIRM_SECONDS,
 };
 
 // Every state change enqueues a message; handling it drives the payment's next system step. At-least-once delivery is

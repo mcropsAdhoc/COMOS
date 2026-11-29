@@ -39,6 +39,11 @@ export async function runIntegrity(db: Db, opts: { migrationsDir?: string } = {}
   add('settled_batches_are_closed_in_the_ledger', await ids(`SELECT b.id FROM netting_batch b WHERE b.state = 'settled' AND (b.position_a <> 0 OR b.position_b <> 0)
     AND NOT EXISTS (SELECT 1 FROM journal j WHERE j.idempotency_key = 'netting-close:' || b.id)`), 'a settled batch with a position has the journal that closed it');
   add('one_payout_per_payment', await ids(`SELECT payment_id AS id FROM rail_transfer WHERE kind = 'payout' AND state = 'succeeded' GROUP BY payment_id HAVING count(*) > 1`), 'no payment has two successful payouts');
+  add('one_paid_attempt_per_transfer', await ids(`SELECT transfer_id AS id FROM settlement_attempt WHERE outcome IN ('in_flight','succeeded') GROUP BY transfer_id HAVING count(*) > 1`), 'no residual transfer has two live or paid tries');
+  add('succeeded_transfers_have_a_paid_try_on_the_right_rail', await ids(`SELECT t.id FROM settlement_transfer t WHERE t.state = 'succeeded' AND EXISTS (SELECT 1 FROM settlement_attempt a WHERE a.transfer_id = t.id)
+    AND NOT EXISTS (SELECT 1 FROM settlement_attempt a WHERE a.transfer_id = t.id AND a.outcome = 'succeeded' AND a.rail = t.rail)`), 'a transfer that recorded tries was paid by exactly the rail it says');
+  add('fallbacks_left_nothing_behind', await ids(`SELECT t.id FROM settlement_transfer t WHERE t.fallback_from = 'stablecoin'
+    AND EXISTS (SELECT 1 FROM settlement_attempt a WHERE a.transfer_id = t.id AND a.rail = 'stablecoin' AND a.outcome IN ('in_flight','succeeded'))`), 'a transfer that fell back to another rail has no stablecoin try that is live or paid');
 
   if (opts.migrationsDir) {
     const applied = new Map((await db.query<{ name: string; checksum: string }>('SELECT name, checksum FROM schema_migrations')).rows.map((r) => [r.name, r.checksum]));

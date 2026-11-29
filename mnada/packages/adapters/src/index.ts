@@ -41,6 +41,8 @@ export interface Capabilities {
   currencies: readonly CurrencyCode[];
   /** True if status can be looked up by our idempotency key (needed to resolve a timeout safely). */
   statusByIdempotencyKey: boolean;
+  /** Stablecoin tokens the partner can move (testnet or approved sandbox tokens only). Empty or absent: no stablecoin leg. */
+  tokens?: readonly string[];
 }
 
 export interface Party { name: string; country: string }
@@ -51,6 +53,10 @@ export interface PayoutRequest {
   /** 'netting_residual' is a rebalancing transfer between partners: `amount` is what the receiving partner is credited,
    *  `debitCurrency` is the currency the sending partner is debited in (it converts at its own rate). */
   purpose?: 'customer_payout' | 'netting_residual';
+  /** The rail Mnada chose for this transfer. A partner that lists several rails must be told which. */
+  rail?: 'bank' | 'papss' | 'stablecoin';
+  /** For rail 'stablecoin': the token the corridor approves. The partner converts to and from it; Mnada never holds the token or its keys. */
+  token?: string;
   debitCurrency?: CurrencyCode;
   /** Travel-rule data travels with every transfer (plan §9). */
   originator: Party & { registrationNumber: string };
@@ -112,7 +118,31 @@ export interface CollectionAdapter extends PartnerBase {
   createCollection(req: CollectionRequest, idempotencyKey: string): Promise<AdapterResult>;
   refund(req: RefundRequest, idempotencyKey: string): Promise<AdapterResult>;
 }
+
+// ------------------------------------------------------------------ stablecoin leg (plan §7, M7)
+export interface StablecoinQuote {
+  token: string;
+  /** Market price of the token in its reference currency as a decimal string, for example "0.9993". Never a float. */
+  price: string;
+  asOf: Date;
+}
+/** 'cancelled': it will never execute. 'too_late': it executed or is on the chain and may still confirm. 'not_found': the partner has no record. */
+export type CancelResult = 'cancelled' | 'too_late' | 'not_found';
+
+/**
+ * The stablecoin leg, run entirely by a licensed provider: it takes our instruction (a PayoutRequest with rail 'stablecoin'),
+ * converts at the source end, moves the token on chain, converts at the destination end, and reports one result.
+ * Mnada holds no token and no private key. Instructing, status, statements and webhooks behave exactly like any payout partner,
+ * which is why a failed chain transfer can be resolved by the same "ask by our key" rule.
+ */
+export interface StablecoinRail extends PayoutAdapter {
+  quote(token: string): Promise<StablecoinQuote>;
+  /** Asks the provider to stop a transfer that has not been broadcast. Only 'cancelled' makes it safe to send the money another way. */
+  cancel(idempotencyKey: string): Promise<CancelResult>;
+}
+
 export interface AdapterRegistry {
   payout(adapterKey: string): PayoutAdapter;
   collection(adapterKey: string): CollectionAdapter;
+  stablecoin(adapterKey: string): StablecoinRail;
 }

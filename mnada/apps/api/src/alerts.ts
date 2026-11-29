@@ -16,7 +16,7 @@ export const DEFAULT_THRESHOLDS: Thresholds = {
 };
 
 /** Exceptions that mean money or records may be wrong: any open one is critical. */
-export const CRITICAL_EXCEPTIONS = ['position_break', 'statement_amount_mismatch', 'unknown_statement_line', 'missing_from_statement', 'payout_amount_mismatch', 'residual_amount_mismatch', 'residual_posting_failed', 'residual_posting_blocked', 'conflicting_event', 'netting_inconsistent', 'residual_unexplained'];
+export const CRITICAL_EXCEPTIONS = ['position_break', 'statement_amount_mismatch', 'unknown_statement_line', 'missing_from_statement', 'payout_amount_mismatch', 'residual_amount_mismatch', 'residual_posting_failed', 'residual_posting_blocked', 'conflicting_event', 'netting_inconsistent', 'residual_unexplained', 'stablecoin_stuck', 'stablecoin_depeg_in_flight', 'stablecoin_failed_no_fallback', 'paid_after_attempt_ended'];
 
 // A payment waiting on a person (a quote to approve, money to arrive, a compliance hold) is not stuck. These states are the system's to move.
 const SYSTEM_DRIVEN = ['SUBMITTED', 'SCREENING', 'APPROVED', 'FUNDED', 'RESERVED', 'PAYOUT_INSTRUCTED', 'PAYOUT_FAILED', 'REFUND_PENDING'];

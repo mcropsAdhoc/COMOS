@@ -149,3 +149,8 @@ See `docs/decisions/0008-m6-pilot-readiness.md`, `docs/observability.md`, `docs/
 
 **This build cannot be ready for live money.** No real partner adapter exists, and the legal opinion, partner agreements, independent
 pentest and go-live sign-offs are people's work and are still open. The readiness report says so by design.
+
+## What M7 adds (stablecoin leg, simulator only)
+A `StablecoinRail` for residual transfers between licensed providers, with depeg and chain-failure handling and a fallback to the bank rail that cannot pay twice.
+Mnada holds no tokens or keys. No real testnet or sandbox adapter exists: that needs a provider's spec and agreement. See `docs/decisions/0009-m7-stablecoin-leg.md` and `docs/runbooks/stablecoin.md`.
+Stablecoin stays off at launch (flag off, no approvals, no tokens, no licensed providers on seed data).

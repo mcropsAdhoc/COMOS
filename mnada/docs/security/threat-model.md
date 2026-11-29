@@ -21,6 +21,7 @@ Scope: the API, worker, database, portal, and the interfaces to partners. Method
 | Insider | Single admin changes fees, approvals, partner accounts | Maker-checker and two-person confirm enforced by DB constraints | Collusion of two administrators |
 | | Editing history | Append-only tables with triggers; hash-chained audit log | Superuser can disable triggers: DB access must be audited outside the app |
 | | Maker approves own payment | DB constraint | |
+| Stablecoin leg | Sending over stablecoin without approval; paying twice on fallback; depeg loss | R2 trigger on every stablecoin try; one live-or-paid try per transfer; fallback only after a confirmed cancel or reported failure, with a new key; peg check before sending; reconciliation flags a payment after a closed try | Provider honesty; token and chain risk sit with the provider; peg price comes from the provider |
 | Compliance | Paying an unverified or sanctioned party | R5 backstop in DB: verified and screened; screening error = unknown = not clear | Screening provider is a simulator in this build |
 | | Stablecoin rails used for customers | R2 backstop trigger | |
 | Operations | Mistaken manual action | Evidence required; two roles; irreversible steps have confirmation; runbooks | Training |

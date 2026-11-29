@@ -10,3 +10,5 @@ Reconciliation compares a partner statement to our records to the smallest unit.
    - Close the exception only with a written decision naming who decided and why (see `exceptions.md`).
 3. A statement line with no matching payment may be an unrelated partner activity or a fraud signal: involve compliance.
 4. Reconcile again; the count must reach zero or every remainder must have a recorded decision.
+
+Stablecoin-related exceptions (`stablecoin_stuck`, `paid_after_attempt_ended`, ...) are handled in `stablecoin.md`.

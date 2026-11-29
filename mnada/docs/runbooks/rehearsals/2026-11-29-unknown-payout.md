@@ -14,7 +14,7 @@ Run by: automated rehearsal (`npm run rehearse`) against simulated partners. A p
 8. The refund is sent to the collecting partner (same key if retried) and completes. The payment is REFUNDED.
 9. The customer sees "Refunded". They never saw the staff reason or the partner reference.
 10. The alert clears and a "resolved" notification is sent. The audit trail holds who declared it, when, and the evidence.
-11. Integrity check after the incident: passed (11 checks). The customer's money went back exactly once.
+11. Integrity check after the incident: passed (14 checks). The customer's money went back exactly once.
 
 ## Situation B: the partner paid but we lost its answer
 

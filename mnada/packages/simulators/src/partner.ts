@@ -1,7 +1,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type {
   AdapterResult, AdapterStatus, Capabilities, CollectionAdapter, CollectionRequest, PayoutAdapter, PayoutRequest,
-  RefundRequest, StatementLine, StatusQuery, WebhookEvent, WebhookEventType,
+  RefundRequest, StablecoinQuote, StablecoinRail, CancelResult, StatementLine, StatusQuery, WebhookEvent, WebhookEventType,
 } from '@mnada/adapters';
 import { type CurrencyCode, decimalsOf, type Money, money } from '@mnada/shared';
 
@@ -35,6 +35,9 @@ interface Record_ {
   failReason?: string;
   statementAmount?: Money;
   occurredAt: Date;
+  chain?: ChainBehaviour;
+  /** Stablecoin only: false while the provider has not yet put the transfer on the chain (it can still be cancelled). */
+  broadcast?: boolean;
 }
 export interface SignedWebhook { headers: Record<string, string>; body: Uint8Array }
 
@@ -42,8 +45,11 @@ export interface SignedWebhook { headers: Record<string, string>; body: Uint8Arr
  * One simulated licensed partner, usable as both a PayoutAdapter and a CollectionAdapter.
  * Idempotent on the caller's key, like a real partner must be: repeating a call returns the original result and never moves money twice.
  */
-export class SimulatedPartner implements PayoutAdapter, CollectionAdapter {
-  private records = new Map<string, Record_>();
+/** What the chain does with the NEXT stablecoin transfer. */
+export type ChainBehaviour = 'ok' | 'chain_failed' | 'stuck' | 'held';
+
+export class SimulatedPartner implements PayoutAdapter, CollectionAdapter, StablecoinRail {
+  protected records = new Map<string, Record_>();
   private byRef = new Map<string, Record_>();
   private script: Behaviour[] = [];
   private seq = 0;
@@ -61,13 +67,38 @@ export class SimulatedPartner implements PayoutAdapter, CollectionAdapter {
   private hidden = new Set<string>();
   readonly payoutRequests: PayoutRequest[] = [];
   clock: () => Date = () => new Date();
+  private stablecoinToken: string | null = null;
+  private peg = '1.0000';
+  private chainScript: ChainBehaviour[] = [];
+  /** Test control: stablecoin requests were sent to this partner (by key), whether or not they moved money. */
+  readonly stablecoinCalls: string[] = [];
 
   constructor(readonly adapterKey: string, private readonly secret = `sim-secret-${adapterKey}`, private readonly currencies: readonly CurrencyCode[] = ['UGX', 'KES', 'RWF', 'TZS']) {}
 
   /** Queue behaviours for the next calls (consumed in order across all operations). */
   next(...b: Behaviour[]): this { this.script.push(...b); return this; }
 
-  capabilities(): Capabilities { return { rails: ['local_netting', 'bank'], currencies: this.currencies, statusByIdempotencyKey: true }; }
+  capabilities(): Capabilities {
+    return { rails: this.stablecoinToken ? ['local_netting', 'bank', 'stablecoin'] : ['local_netting', 'bank'], currencies: this.currencies, statusByIdempotencyKey: true, ...(this.stablecoinToken ? { tokens: [this.stablecoinToken] } : {}) };
+  }
+
+  // ------------------------------------------------------------ stablecoin leg (M7)
+  /** Test control: this partner is a provider for the given testnet token. */
+  enableStablecoin(token: string): this { this.stablecoinToken = token; return this; }
+  nextChain(...b: ChainBehaviour[]): this { this.chainScript.push(...b); return this; }
+  /** Test control: the token's market price (decimal string). */
+  setPeg(price: string): this { this.peg = price; return this; }
+  async quote(token: string): Promise<StablecoinQuote> {
+    if (token !== this.stablecoinToken) throw new Error(`token ${token} is not supported (simulated)`);
+    return { token, price: this.peg, asOf: this.clock() };
+  }
+  async cancel(idempotencyKey: string): Promise<CancelResult> {
+    const rec = this.records.get(idempotencyKey);
+    if (!rec) return 'not_found';
+    if (rec.state === 'pending' && rec.broadcast === false) { rec.state = 'failed'; rec.failReason = 'cancelled before broadcast'; return 'cancelled'; }
+    if (rec.state === 'failed') return 'cancelled';   // it failed on its own: it will never execute
+    return 'too_late';
+  }
 
   // ------------------------------------------------------------ operations
   async instruct(req: PayoutRequest, idempotencyKey: string): Promise<AdapterResult> {
@@ -92,12 +123,18 @@ export class SimulatedPartner implements PayoutAdapter, CollectionAdapter {
   private async run(kind: Record_['kind'], amount: Money, key: string, collection = false, req?: PayoutRequest): Promise<AdapterResult> {
     const existing = this.records.get(key);
     if (existing) return { kind: 'accepted', externalRef: existing.externalRef }; // idempotent replay: same answer, no second movement
+    const isStable = req?.rail === 'stablecoin';
+    if (isStable) {
+      this.stablecoinCalls.push(key);
+      if (!this.stablecoinToken || req?.token !== this.stablecoinToken) return { kind: 'rejected', reason: 'token not supported (simulated)' };
+    }
     const b = this.script.shift() ?? 'success';
     if (b === 'reject') return { kind: 'rejected', reason: 'simulated rejection' };
     if (b === 'timeout_before') throw new SimulatedTimeout();
     const externalRef = `${this.adapterKey}-${kind}-${this.instance}-${++this.refSeq}`;
     const rec: Record_ = { idempotencyKey: key, kind, externalRef, amount, settledAmount: null, state: 'pending', occurredAt: this.clock() };
     this.records.set(key, rec); this.byRef.set(externalRef, rec);
+    if (isStable) { rec.chain = this.chainScript.shift() ?? 'ok'; rec.broadcast = rec.chain !== 'held'; }
     if (kind === 'payout' || kind === 'collection' || kind === 'refund' || kind === 'residual') this.moved[kind]++;
     if (req?.purpose === 'netting_residual') {
       const peerKey = req.beneficiary.accountDetails.adapter_key;
@@ -120,7 +157,11 @@ export class SimulatedPartner implements PayoutAdapter, CollectionAdapter {
 
   /** The partner finishes pending payouts/refunds (success) or fails them. */
   settleAll(outcome: 'succeeded' | 'failed' = 'succeeded'): void {
-    for (const rec of this.records.values()) if (rec.state === 'pending' && rec.kind !== 'collection') this.settle(rec, 1, outcome);
+    for (const rec of this.records.values()) {
+      if (rec.state !== 'pending' || rec.kind === 'collection' || rec.chain === 'stuck') continue;   // a stuck chain transfer never confirms by itself
+      if (rec.chain === 'chain_failed') { this.settle(rec, 1, 'failed'); rec.failReason = 'chain transaction reverted; funds returned to the sender'; continue; }
+      this.settle(rec, 1, outcome);
+    }
   }
   /** The partner converts at ITS rate at execution time: debit = credit / rate, rounded up, in the sender's currency. */
   private convertDebit(credit: Money, debitCurrency: CurrencyCode): Money {
@@ -134,6 +175,11 @@ export class SimulatedPartner implements PayoutAdapter, CollectionAdapter {
   }
   /** Test control: the rate this partner will convert at when the transfer executes. */
   setSettlementRate(from: CurrencyCode, to: CurrencyCode, rate: string): void { this.settlementRates.set(`${from}>${to}`, rate); }
+
+  /** Test control: a misbehaving partner pays a transfer it had agreed to cancel (what reconciliation exists to catch). */
+  payAnyway(idempotencyKey: string): void { const r = this.records.get(idempotencyKey); if (r) { r.state = 'succeeded'; r.settledAmount = r.amount; r.occurredAt = this.clock(); } }
+  /** Test control: a stuck chain transfer finally confirms (after Mnada was told it was too late to cancel). */
+  confirmStuck(idempotencyKey: string): void { const r = this.records.get(idempotencyKey); if (r?.state === 'pending') { r.chain = 'ok'; this.settle(r); } }
 
   private settle(rec: Record_, copies = 1, outcome: 'succeeded' | 'failed' = 'succeeded'): void {
     rec.state = outcome;
@@ -217,4 +263,5 @@ export class SimulatedRegistry {
   }
   payout(k: string): PayoutAdapter { return this.get(k); }
   collection(k: string): CollectionAdapter { return this.get(k); }
+  stablecoin(k: string): StablecoinRail { return this.get(k); }
 }

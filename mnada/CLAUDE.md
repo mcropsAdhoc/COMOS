@@ -63,3 +63,4 @@ Run from the `mnada/` directory.
 - `MNADA_MODE` may only be `simulator` or `testnet` (R8). The API refuses to start otherwise.
 - M6: lock order is payment, reservation, pool, balance rows (sorted), audit; `withTransaction` retries deadlocks. Partner adapters must pass
   `conformance.ts`. `GET /v1/ops/readiness` must never say ready: live mode does not exist (R8). Runbooks in docs/runbooks, alerts link to them.
+- M7: stablecoin is only a residual-transfer rail. Every try is a `settlement_attempt` with its own key; fallback to bank happens in `fallbackToBank` ONLY, and only when no stablecoin try is live or paid. Never reuse the stablecoin key for the bank attempt. A "too late" cancel never falls back.
