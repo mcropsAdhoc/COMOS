@@ -39,7 +39,7 @@ export async function readinessReport(db: Db, ctx: ReadinessContext): Promise<Re
   const items: ReadinessItem[] = [];
   const add = (id: string, title: string, ok: boolean, detail: string, blocking = true, expired = false) => items.push({ id, title, status: ok ? 'met' : expired ? 'expired' : 'missing', blocking, detail });
   const evidence = async (kind: EvidenceKind, scope?: string) => (await db.query<{ signer: string; entered_by: string; confirmed_by: string; valid_until: Date | null; reference: string }>(
-    `SELECT signer, entered_by, confirmed_by, valid_until, reference FROM readiness_evidence WHERE kind = $1 AND confirmed_by IS NOT NULL AND ($2::text IS NULL OR scope = $2) ORDER BY created_at DESC`, [kind, scope ?? null])).rows;
+    `SELECT signer, entered_by, confirmed_by, valid_until, reference FROM readiness_evidence WHERE kind = $1 AND confirmed_by IS NOT NULL AND (($2::text IS NULL AND scope IS DISTINCT FROM 'liquidity_auction') OR scope = $2) ORDER BY created_at DESC`, [kind, scope ?? null])).rows;
   const unexpired = <T extends { valid_until: Date | null }>(rows: T[]) => rows.filter((r) => !r.valid_until || r.valid_until.getTime() + 86_400_000 > now.getTime());
 
   /** met if confirmed and in date; 'expired' if it was confirmed but has lapsed; otherwise missing. */

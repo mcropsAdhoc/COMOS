@@ -18,6 +18,7 @@ const deps: SettlementDeps = {
   db, adapters: new SimulatedRegistry(), fx: new FxRateSimulator(), screening: new ScreeningSimulator(),
   fieldKeys: new LocalKeyProvider(config.FIELD_ENCRYPTION_KEY),
   stablecoinMaxDepegBps: config.STABLECOIN_MAX_DEPEG_BPS, stablecoinConfirmSeconds: config.STABLECOIN_CONFIRM_SECONDS,
+  auctionSeconds: config.AUCTION_SECONDS, auctionReserveBps: config.AUCTION_RESERVE_BPS,
 };
 
 // Every state change enqueues a message; handling it drives the payment's next system step. At-least-once delivery is

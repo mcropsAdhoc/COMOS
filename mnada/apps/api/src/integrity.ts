@@ -44,6 +44,11 @@ export async function runIntegrity(db: Db, opts: { migrationsDir?: string } = {}
     AND NOT EXISTS (SELECT 1 FROM settlement_attempt a WHERE a.transfer_id = t.id AND a.outcome = 'succeeded' AND a.rail = t.rail)`), 'a transfer that recorded tries was paid by exactly the rail it says');
   add('fallbacks_left_nothing_behind', await ids(`SELECT t.id FROM settlement_transfer t WHERE t.fallback_from = 'stablecoin'
     AND EXISTS (SELECT 1 FROM settlement_attempt a WHERE a.transfer_id = t.id AND a.rail = 'stablecoin' AND a.outcome IN ('in_flight','succeeded'))`), 'a transfer that fell back to another rail has no stablecoin try that is live or paid');
+  add('auction_prices_were_kept', await ids(`SELECT t.id FROM settlement_transfer t JOIN auction a ON a.id = t.auction_id
+    WHERE t.agreed_debit IS DISTINCT FROM a.winning_debit OR t.provider_adapter IS DISTINCT FROM a.winner_adapter
+       OR (t.state = 'succeeded' AND t.debited_amount IS DISTINCT FROM t.agreed_debit)`), 'an auctioned transfer was paid by the provider that won, at exactly the price it bid');
+  add('awarded_auctions_picked_the_lowest_bid', await ids(`SELECT a.id FROM auction a WHERE a.state = 'awarded'
+    AND a.winning_debit > (SELECT min(b.debit_amount) FROM auction_bid b WHERE b.auction_id = a.id AND b.status = 'valid')`), 'no auction was awarded to anything but the lowest valid bid');
 
   if (opts.migrationsDir) {
     const applied = new Map((await db.query<{ name: string; checksum: string }>('SELECT name, checksum FROM schema_migrations')).rows.map((r) => [r.name, r.checksum]));

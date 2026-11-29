@@ -30,6 +30,14 @@ async function expectedFor(tx: pg.PoolClient, adapterKey: string, ref: string): 
   const r = (await tx.query<{ id: string; state: string; debited_amount: string | null; debtor_currency: string }>(
     'SELECT id, state, debited_amount, debtor_currency FROM settlement_transfer WHERE debtor_adapter=$1 AND external_ref=$2', [adapterKey, ref])).rows[0];
   if (r) return { kind: 'residual', id: r.id, paymentId: null, direction: 'out', amount: BigInt(r.debited_amount ?? 0), currency: r.debtor_currency.trim(), final: r.state === 'succeeded' && r.debited_amount !== null };
+  const lp = (await tx.query<{ id: string; state: string; debited_amount: string | null; debtor_currency: string }>(
+    'SELECT id, state, debited_amount, debtor_currency FROM settlement_transfer WHERE provider_adapter=$1 AND external_ref=$2', [adapterKey, ref])).rows[0];
+  if (lp) return { kind: 'residual', id: lp.id, paymentId: null, direction: 'out', amount: BigInt(lp.debited_amount ?? 0), currency: lp.debtor_currency.trim(), final: lp.state === 'succeeded' && lp.debited_amount !== null };
+  if (ref.endsWith(':debit')) { // the debtor partner's side of a transfer a liquidity provider executed for it
+    const x = (await tx.query<{ id: string; state: string; debited_amount: string | null; debtor_currency: string }>(
+      'SELECT id, state, debited_amount, debtor_currency FROM settlement_transfer WHERE debtor_adapter=$1 AND provider_adapter IS NOT NULL AND external_ref=$2', [adapterKey, ref.slice(0, -':debit'.length)])).rows[0];
+    if (x) return { kind: 'residual', id: x.id, paymentId: null, direction: 'out', amount: BigInt(x.debited_amount ?? 0), currency: x.debtor_currency.trim(), final: x.state === 'succeeded' && x.debited_amount !== null };
+  }
   if (ref.endsWith(':credit')) { // the receiving partner's side of a residual transfer
     const c = (await tx.query<{ id: string; state: string; settled_amount: string | null; creditor_currency: string }>(
       'SELECT id, state, settled_amount, creditor_currency FROM settlement_transfer WHERE creditor_adapter=$1 AND external_ref=$2', [adapterKey, ref.slice(0, -':credit'.length)])).rows[0];
@@ -109,6 +117,8 @@ const mark = (tx: pg.PoolClient, id: string, state: 'exception') => tx.query('UP
  * Opening positions (seeds) are not movements. Any difference, even one minor unit, is a break.
  */
 async function checkPosition(tx: pg.PoolClient, adapterKey: string, from: Date, to: Date): Promise<number> {
+  // A liquidity provider holds no position of ours (R1): the debit and credit it causes show on the two partners it serves.
+  if ((await tx.query("SELECT 1 FROM partner WHERE adapter_key=$1 AND type='liquidity_provider'", [adapterKey])).rowCount) return 0;
   const stmt = await tx.query<{ currency: string; net: string }>(
     "SELECT currency, sum(CASE direction WHEN 'in' THEN amount ELSE -amount END)::text AS net FROM statement_line WHERE adapter_key=$1 AND occurred_at BETWEEN $2 AND $3 GROUP BY currency", [adapterKey, from, to]);
   const ledger = await tx.query<{ currency: string; net: string }>(

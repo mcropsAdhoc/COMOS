@@ -24,6 +24,8 @@ const schema = z.object({
   /** Set only when a trusted proxy sets X-Forwarded-For. */
   STABLECOIN_MAX_DEPEG_BPS: z.coerce.number().int().min(1).max(500).default(50),
   STABLECOIN_CONFIRM_SECONDS: z.coerce.number().int().min(60).max(86_400).default(900),
+  AUCTION_SECONDS: z.coerce.number().int().min(30).max(86_400).default(300),
+  AUCTION_RESERVE_BPS: z.coerce.number().int().min(0).max(1000).default(100),
   TRUST_PROXY: z.enum(['true', 'false']).default('false'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 });

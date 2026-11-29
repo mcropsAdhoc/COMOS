@@ -13,6 +13,7 @@ import { countsByState, listBatches, listBeneficiaries, listMemberships, listOrg
 import { addMembership, setRiskTier } from './organisations.js';
 import { screenSubject } from './screening.js';
 import { approveResidualAfterFxMove } from './netting.js';
+import { confirmProviderApproval, enterProviderApproval, getAuction, openAuction, revokeProviderApproval } from './auction.js';
 import { paymentReference, requote } from './settlement.js';
 import { loadQuote } from './quotes.js';
 import { handleWebhook, type SettlementDeps } from './settlement.js';
@@ -257,7 +258,18 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     const sd2 = deps.settlement;
     route({ method: 'POST', path: '/v1/ops/netting-batches/:id/accept-fx-move', summary: 'Accept a sharp currency move so a parked residual transfer can go ahead', roles: ['mnada_operations'], write: true, body: reason },
     async (req, body, p) => { idemKey(req); await approveResidualAfterFxMove(sd2, p, id.parse(req.params).id, body.reason); return { data: { status: 'accepted' } }; });
+    route({ method: 'POST', path: '/v1/ops/netting-batches/:id/auction', summary: 'Open a sealed-bid liquidity auction for a residual that has not been sent (needs the auction enabled and approved providers)', roles: ['mnada_operations'], write: true },
+    async (req, _b, p) => { idemKey(req); return { status: 201, data: await openAuction(sd2, p, id.parse(req.params).id) }; });
   }
+  route({ method: 'GET', path: '/v1/ops/auctions/:id', summary: 'An auction: bid amounts stay hidden until the deadline has passed', roles: [...STAFF] },
+  async (req) => { const a = await getAuction(db, id.parse(req.params).id); if (!a) throw Object.assign(new Error('auction not found'), { statusCode: 404 }); return { data: a }; });
+  route({ method: 'POST', path: '/v1/admin/liquidity-providers', summary: 'Enter approval of a liquidity provider for a currency pair (step 1 of 2)', roles: ['administrator'], write: true,
+    body: z.object({ adapterKey: z.string().regex(/^[a-z0-9-]{1,64}$/), debtorCurrency: z.enum(CURRENCY_CODES as [string, ...string[]]), creditorCurrency: z.enum(CURRENCY_CODES as [string, ...string[]]), reference: z.string().min(1), evidenceFile: z.string().min(1), validFrom: z.coerce.date(), validTo: z.coerce.date() }) },
+  async (_req, body, p) => ({ status: 201, data: { id: await enterProviderApproval(db, p, { ...body, debtorCurrency: body.debtorCurrency as never, creditorCurrency: body.creditorCurrency as never }), status: 'awaiting_confirmation' } }));
+  route({ method: 'POST', path: '/v1/admin/liquidity-providers/:id/confirm', summary: 'Confirm a liquidity provider approval (step 2 of 2, a different administrator)', roles: ['administrator'], write: true },
+  async (req, _b, p) => { await confirmProviderApproval(db, p, id.parse(req.params).id); return { data: { status: 'confirmed' } }; });
+  route({ method: 'POST', path: '/v1/admin/liquidity-providers/:id/revoke', summary: 'Revoke a liquidity provider approval at once', roles: ['administrator', 'compliance_officer'], write: true, body: reason },
+  async (req, body, p) => { await revokeProviderApproval(db, p, id.parse(req.params).id, body.reason); return { data: { status: 'revoked' } }; });
   void countsByState;
 
   // ---- operating the system: alerts, integrity, readiness

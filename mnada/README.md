@@ -154,3 +154,8 @@ pentest and go-live sign-offs are people's work and are still open. The readines
 A `StablecoinRail` for residual transfers between licensed providers, with depeg and chain-failure handling and a fallback to the bank rail that cannot pay twice.
 Mnada holds no tokens or keys. No real testnet or sandbox adapter exists: that needs a provider's spec and agreement. See `docs/decisions/0009-m7-stablecoin-leg.md` and `docs/runbooks/stablecoin.md`.
 Stablecoin stays off at launch (flag off, no approvals, no tokens, no licensed providers on seed data).
+
+## What M8 adds (liquidity auction, simulator only)
+Sealed-bid auction among approved liquidity providers to execute a residual; lowest all-in debit wins; settled through the same ledger, policy and reconciliation.
+Built ahead of the plan's "legal advice first" condition on the founder's instruction, so the condition is enforced in the database instead: it cannot be switched on without a confirmed legal opinion scoped `liquidity_auction`.
+See `docs/decisions/0010-m8-liquidity-auction.md` and `docs/runbooks/liquidity-auction.md`.

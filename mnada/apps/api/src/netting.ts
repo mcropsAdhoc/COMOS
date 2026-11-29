@@ -5,6 +5,7 @@ import { type CurrencyCode, decimalsOf, money } from '@mnada/shared';
 import type pg from 'pg';
 import { currencyAccounts, poolFor } from './accounts.js';
 import { appendAudit } from './audit.js';
+import { closeDueAuctions } from './auction.js';
 import type { Principal } from './auth.js';
 import { requireRole } from './authz.js';
 import { type Db, withTransaction } from './db.js';
@@ -200,7 +201,7 @@ export async function planResidual(d: SettlementDeps, batchId: string): Promise<
   return 'planned';
 }
 
-interface ST { id: string; batch_id: string; rail: string; debtor_adapter: string; creditor_adapter: string; debtor_currency: string; creditor_currency: string; amount: string; debtor_position: string; estimated_debit: string; fx_tolerance_bps: number; idempotency_key: string; external_ref: string | null; state: string; attempts: number; fallback_from: string | null; submitted_at: Date | null }
+interface ST { id: string; batch_id: string; rail: string; debtor_adapter: string; creditor_adapter: string; debtor_currency: string; creditor_currency: string; amount: string; debtor_position: string; estimated_debit: string; fx_tolerance_bps: number; idempotency_key: string; external_ref: string | null; state: string; attempts: number; fallback_from: string | null; submitted_at: Date | null; provider_adapter: string | null; agreed_debit: string | null }
 const getST = async (q: Db | pg.PoolClient, batchId: string) => (await q.query<ST>('SELECT * FROM settlement_transfer WHERE batch_id=$1', [batchId])).rows[0] ?? null;
 
 /**
@@ -210,6 +211,7 @@ const getST = async (q: Db | pg.PoolClient, batchId: string) => (await q.query<S
 export async function instructResidual(d: SettlementDeps, batchId: string): Promise<'instructed' | 'review' | 'blocked' | 'noop' | 'fell_back'> {
   const st = await getST(d.db, batchId);
   if (!st || st.state !== 'pending' || st.external_ref) return 'noop';
+  if ((await d.db.query("SELECT 1 FROM auction WHERE batch_id=$1 AND state='open'", [batchId])).rowCount) return 'noop';   // an auction is deciding who sends this
   const t = d.clock?.() ?? new Date();
   const debCcy = st.debtor_currency.trim() as CurrencyCode; const crCcy = st.creditor_currency.trim() as CurrencyCode;
   const credited = BigInt(st.amount); const est1 = BigInt(st.estimated_debit);
@@ -221,9 +223,9 @@ export async function instructResidual(d: SettlementDeps, batchId: string): Prom
   // (1) currency move since netting
   let rate;
   try { rate = await d.fx.getRate({ from: debCcy, to: crCcy }); } catch { return 'blocked'; }
-  const est2 = estimateDebit(credited, debCcy, crCcy, rate.rate);
+  const est2 = st.rail === 'auction' ? BigInt(st.agreed_debit!) : estimateDebit(credited, debCcy, crCcy, rate.rate);
   const moveBps = ((est2 > est1 ? est2 - est1 : est1 - est2) * 10_000n) / est1;
-  if (moveBps > BigInt(st.fx_tolerance_bps)) {
+  if (st.rail !== 'auction' && moveBps > BigInt(st.fx_tolerance_bps)) {   // an awarded price is already agreed: no FX estimate to compare
     await except('fx_moved', { estimate1: est1.toString(), estimate2: est2.toString(), moveBps: moveBps.toString(), toleranceBps: st.fx_tolerance_bps }, 'review');
     return 'review';
   }
@@ -232,7 +234,7 @@ export async function instructResidual(d: SettlementDeps, batchId: string): Prom
   if (!debPool || (await poolAvailableAmount(d.db, debPool.id)) < est2) { await except('residual_liquidity_short', { estimate2: est2.toString() }); return 'blocked'; }
   // (3) policy again, on a fresh snapshot, immediately before the instruction
   const debMeta = await partnerMeta(d.db, st.debtor_adapter); const crMeta = await partnerMeta(d.db, st.creditor_adapter);
-  const dec = evaluate({ sourceCountry: debMeta.country, destinationCountry: crMeta.country, rail: st.rail as 'bank', amount: money(BigInt(st.debtor_position), debCcy), organisationRiskTier: 'n/a', at: t, purpose: 'rebalancing' }, await loadSnapshot(d.db));
+  const dec = evaluate({ sourceCountry: debMeta.country, destinationCountry: crMeta.country, rail: (st.rail === 'auction' ? 'bank' : st.rail) as 'bank', amount: money(BigInt(st.debtor_position), debCcy), organisationRiskTier: 'n/a', at: t, purpose: 'rebalancing' }, await loadSnapshot(d.db));
   if (!dec.allowed && st.rail === 'stablecoin') {   // an approval was removed or lapsed: nothing was sent, so the bank rail takes over
     await except('policy_blocked', { reasons: dec.reasons, policyVersion: dec.policyVersion, estimate2: est2.toString(), rail: 'stablecoin', action: 'falling back to bank' });
     return (await fallbackToBank(d, st, 'cancelled', `policy no longer allows stablecoin: ${dec.reasons.join('; ')}`)) ? 'fell_back' : 'blocked';
@@ -242,13 +244,18 @@ export async function instructResidual(d: SettlementDeps, batchId: string): Prom
   if (!account) { await except('partner_account_missing', { partner: st.creditor_adapter }); return 'blocked'; }
 
   const req: PayoutRequest = {
-    paymentId: batchId, amount: money(credited, crCcy), debitCurrency: debCcy, purpose: 'netting_residual', reference: `MN-NET-${batchId.slice(0, 8)}`, rail: st.rail as 'bank' | 'papss' | 'stablecoin',
+    paymentId: batchId, amount: money(credited, crCcy), debitCurrency: debCcy, purpose: 'netting_residual', reference: `MN-NET-${batchId.slice(0, 8)}`, rail: (st.rail === 'auction' ? 'bank' : st.rail) as 'bank' | 'papss' | 'stablecoin',
+    ...(st.rail === 'auction' ? { fundingPartner: st.debtor_adapter, agreedDebit: money(BigInt(st.agreed_debit!), debCcy) } : {}),
     originator: { name: debMeta.name, country: debMeta.country, registrationNumber: debMeta.licence },
     beneficiary: { name: crMeta.name, country: crMeta.country, payoutMethod: 'bank', accountDetails: { ...account, adapter_key: st.creditor_adapter } },
   };
   if (st.rail === 'stablecoin') return instructStablecoin(d, st, req, debMeta.country, crMeta.country);
+  if (st.rail === 'auction') {   // the provider must still be approved and licensed at the moment of instruction
+    const ok = (await d.db.query<{ ok: boolean }>('SELECT lp_approved($1,$2,$3, now()) AS ok', [st.provider_adapter, debCcy, crCcy])).rows[0]!.ok;
+    if (!ok) { await except('auction_provider_unapproved', { provider: st.provider_adapter, note: 'the awarded provider is no longer approved or licensed; nothing was sent' }); return 'blocked'; }
+  }
   let res;
-  try { res = await d.adapters.payout(st.debtor_adapter).instruct(req, st.idempotency_key); }
+  try { res = await executor(d, st).instruct(req, st.idempotency_key); }
   catch (e) { await d.db.query('UPDATE settlement_transfer SET attempts = attempts + 1, last_error = $2 WHERE id = $1', [st.id, e instanceof Error ? e.message : 'error']); return 'instructed'; } // unknown: resolved by status, never re-sent blindly
   await withTransaction(d.db, async (tx) => {
     if (res.kind === 'accepted') {
@@ -378,13 +385,16 @@ async function resolveStablecoin(d: SettlementDeps, st: ST): Promise<boolean> {
   return false;
 }
 
+/** Who actually sends the transfer: the awarded liquidity provider if there is one, otherwise the debtor partner. */
+function executor(d: SettlementDeps, st: ST) { return st.rail === 'auction' ? d.adapters.liquidity(st.provider_adapter!) : d.adapters.payout(st.debtor_adapter); }
+
 /** Polls the debtor partner for the transfer's outcome and, on confirmed success, posts the closing journal. */
 export async function resolveResidual(d: SettlementDeps, batchId: string): Promise<boolean> {
   const st = await getST(d.db, batchId);
   if (!st || st.state === 'succeeded' || st.state === 'failed' || st.state === 'pending' && st.attempts === 0 && !st.external_ref) return false;
   if (st.rail === 'stablecoin') return resolveStablecoin(d, st);
   let status;
-  try { status = await d.adapters.payout(st.debtor_adapter).status({ idempotencyKey: st.idempotency_key, ...(st.external_ref ? { externalRef: st.external_ref } : {}) }); }
+  try { status = await executor(d, st).status({ idempotencyKey: st.idempotency_key, ...(st.external_ref ? { externalRef: st.external_ref } : {}) }); }
   catch { return false; }
   if (status.kind === 'pending') return false;
   try { return await settleFromStatus(d, batchId, status); }
@@ -407,7 +417,8 @@ async function settleFromStatus(d: SettlementDeps, batchId: string, status: Adap
       return true;
     }
     const credited = BigInt(cur.amount);
-    if (status.amount.amount !== credited || status.amount.currency !== cur.creditor_currency.trim() || !status.debited || status.debited.currency !== cur.debtor_currency.trim()) {
+    if (status.amount.amount !== credited || status.amount.currency !== cur.creditor_currency.trim() || !status.debited || status.debited.currency !== cur.debtor_currency.trim()
+      || (cur.agreed_debit !== null && status.debited.amount !== BigInt(cur.agreed_debit))) {   // an awarded provider may not charge more (or less) than it bid
       await tx.query("UPDATE settlement_transfer SET state='amount_mismatch', settled_amount=$2 WHERE id=$1 AND state NOT IN ('succeeded','failed')", [cur.id, status.amount.amount.toString()]);
       await tx.query("UPDATE netting_batch SET state='needs_attention' WHERE id=$1", [batchId]);
       await raise(tx, 'residual_amount_mismatch', { batch: batchId, expected: credited.toString(), partnerReports: status.amount.amount.toString(), debited: status.debited?.amount.toString() ?? null }, key('resmis', batchId));
@@ -449,7 +460,7 @@ export async function approveResidualAfterFxMove(d: SettlementDeps, p: Principal
 
 /** Drives every open batch one step: plan what is only computed, instruct what is pending, resolve what is in flight. */
 export async function settleResiduals(d: SettlementDeps): Promise<number> {
-  let n = 0;
+  let n = await closeDueAuctions(d);
   const open = await d.db.query<{ id: string; state: string }>("SELECT id, state FROM netting_batch WHERE state IN ('computed','residual_pending','residual_instructed') ORDER BY created_at");
   for (const b of open.rows) {
     if (b.state === 'computed' && (await planResidual(d, b.id).catch(() => 'blocked')) === 'planned') n++;

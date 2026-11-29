@@ -1,7 +1,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type {
   AdapterResult, AdapterStatus, Capabilities, CollectionAdapter, CollectionRequest, PayoutAdapter, PayoutRequest,
-  RefundRequest, StablecoinQuote, StablecoinRail, CancelResult, StatementLine, StatusQuery, WebhookEvent, WebhookEventType,
+  RefundRequest, BidRequest, BidResponse, LiquidityProvider, StablecoinQuote, StablecoinRail, CancelResult, StatementLine, StatusQuery, WebhookEvent, WebhookEventType,
 } from '@mnada/adapters';
 import { type CurrencyCode, decimalsOf, type Money, money } from '@mnada/shared';
 
@@ -24,7 +24,7 @@ export type Behaviour =
 
 interface Record_ {
   idempotencyKey: string;
-  kind: 'payout' | 'collection' | 'refund' | 'residual' | 'credit';
+  kind: 'payout' | 'collection' | 'refund' | 'residual' | 'credit' | 'debit';
   externalRef: string;
   amount: Money;
   settledAmount: Money | null;
@@ -36,6 +36,8 @@ interface Record_ {
   statementAmount?: Money;
   occurredAt: Date;
   chain?: ChainBehaviour;
+  /** Liquidity auction: the partner debited for this transfer (it gets a matching line on its statement). */
+  fundingKey?: string;
   /** Stablecoin only: false while the provider has not yet put the transfer on the chain (it can still be cancelled). */
   broadcast?: boolean;
 }
@@ -48,7 +50,7 @@ export interface SignedWebhook { headers: Record<string, string>; body: Uint8Arr
 /** What the chain does with the NEXT stablecoin transfer. */
 export type ChainBehaviour = 'ok' | 'chain_failed' | 'stuck' | 'held';
 
-export class SimulatedPartner implements PayoutAdapter, CollectionAdapter, StablecoinRail {
+export class SimulatedPartner implements PayoutAdapter, CollectionAdapter, StablecoinRail, LiquidityProvider {
   protected records = new Map<string, Record_>();
   private byRef = new Map<string, Record_>();
   private script: Behaviour[] = [];
@@ -67,6 +69,11 @@ export class SimulatedPartner implements PayoutAdapter, CollectionAdapter, Stabl
   private hidden = new Set<string>();
   readonly payoutRequests: PayoutRequest[] = [];
   clock: () => Date = () => new Date();
+  private bidBps: number | null = null;
+  private bidScript: Array<'no_bid' | 'timeout' | { debit: bigint }> = [];
+  private bidValidityMs = 3_600_000;
+  private extraDebit = 0n;
+  readonly bidRequests: BidRequest[] = [];
   private stablecoinToken: string | null = null;
   private peg = '1.0000';
   private chainScript: ChainBehaviour[] = [];
@@ -80,6 +87,29 @@ export class SimulatedPartner implements PayoutAdapter, CollectionAdapter, Stabl
 
   capabilities(): Capabilities {
     return { rails: this.stablecoinToken ? ['local_netting', 'bank', 'stablecoin'] : ['local_netting', 'bank'], currencies: this.currencies, statusByIdempotencyKey: true, ...(this.stablecoinToken ? { tokens: [this.stablecoinToken] } : {}) };
+  }
+
+  // ------------------------------------------------------------ liquidity provider (M8)
+  /** Test control: this partner bids at its own conversion rate plus this margin (in basis points). */
+  enableLiquidity(marginBps: number): this { this.bidBps = marginBps; return this; }
+  nextBid(...b: Array<'no_bid' | 'timeout' | { debit: bigint }>): this { this.bidScript.push(...b); return this; }
+  setBidValidity(ms: number): this { this.bidValidityMs = ms; return this; }
+  /** Test control: the provider charges more than it bid when it executes. */
+  overchargeBy(minor: bigint): this { this.extraDebit = minor; return this; }
+  async requestBid(req: BidRequest): Promise<BidResponse> {
+    this.bidRequests.push(req);
+    const scripted = this.bidScript.shift();
+    if (scripted === 'timeout') throw new SimulatedTimeout();
+    if (scripted === 'no_bid' || (scripted === undefined && this.bidBps === null)) return { kind: 'no_bid', reason: 'no appetite (simulated)' };
+    let debit: Money;
+    if (scripted) debit = money(scripted.debit, req.debitCurrency);
+    else { const base = this.convertDebit(req.amount, req.debitCurrency); debit = money((base.amount * BigInt(10_000 + (this.bidBps ?? 0)) + 9_999n) / 10_000n, req.debitCurrency); }
+    return { kind: 'bid', debit, validUntil: new Date(this.clock().getTime() + this.bidValidityMs), providerRef: `${this.adapterKey}-bid-${this.instance}-${req.auctionId.slice(0, 8)}` };
+  }
+  /** This partner is debited because a provider executed a transfer on its behalf (an outgoing line on its statement). */
+  receiveDebit(externalRef: string, amount: Money): void {
+    const rec: Record_ = { idempotencyKey: externalRef, kind: 'debit', externalRef, amount, settledAmount: amount, state: 'succeeded', occurredAt: this.clock() };
+    this.records.set(externalRef, rec); this.byRef.set(externalRef, rec);
   }
 
   // ------------------------------------------------------------ stablecoin leg (M7)
@@ -139,7 +169,8 @@ export class SimulatedPartner implements PayoutAdapter, CollectionAdapter, Stabl
     if (req?.purpose === 'netting_residual') {
       const peerKey = req.beneficiary.accountDetails.adapter_key;
       if (peerKey) rec.peerKey = peerKey;
-      rec.debited = this.convertDebit(amount, req.debitCurrency ?? amount.currency);
+      rec.debited = req.agreedDebit ? money(req.agreedDebit.amount + this.extraDebit, req.agreedDebit.currency) : this.convertDebit(amount, req.debitCurrency ?? amount.currency);
+      if (req.fundingPartner) rec.fundingKey = req.fundingPartner;
     }
     if (collection) { // a collection settles when the buyer pays: see buyerPays()
       if (b === 'timeout_after') throw new SimulatedTimeout(); // created at the partner, but our response was lost
@@ -164,7 +195,7 @@ export class SimulatedPartner implements PayoutAdapter, CollectionAdapter, Stabl
     }
   }
   /** The partner converts at ITS rate at execution time: debit = credit / rate, rounded up, in the sender's currency. */
-  private convertDebit(credit: Money, debitCurrency: CurrencyCode): Money {
+  protected convertDebit(credit: Money, debitCurrency: CurrencyCode): Money {
     if (debitCurrency === credit.currency) return credit;
     const rate = this.settlementRates.get(`${debitCurrency}>${credit.currency}`);
     if (!rate) throw new Error(`no simulated settlement rate ${debitCurrency}>${credit.currency}`);
@@ -185,6 +216,7 @@ export class SimulatedPartner implements PayoutAdapter, CollectionAdapter, Stabl
     rec.state = outcome;
     if (outcome === 'succeeded' && rec.kind === 'residual' && rec.peerKey) {
       this.peer(rec.peerKey)?.receiveCredit(`${rec.externalRef}:credit`, rec.settledAmount ?? rec.amount);
+      if (rec.fundingKey && rec.debited) this.peer(rec.fundingKey)?.receiveDebit(`${rec.externalRef}:debit`, rec.debited);
     }
     if (outcome === 'failed') rec.failReason = 'simulated failure';
     rec.settledAmount ??= rec.amount;
@@ -264,4 +296,5 @@ export class SimulatedRegistry {
   payout(k: string): PayoutAdapter { return this.get(k); }
   collection(k: string): CollectionAdapter { return this.get(k); }
   stablecoin(k: string): StablecoinRail { return this.get(k); }
+  liquidity(k: string): LiquidityProvider { return this.get(k); }
 }

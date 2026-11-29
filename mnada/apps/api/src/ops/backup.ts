@@ -80,6 +80,7 @@ export async function restoreDrill(o: { sourceUrl: string; adminUrl: string; sch
 
     const u = new URL(o.adminUrl); u.pathname = `/${scratch}`;
     scratchPool = new pg.Pool({ connectionString: u.toString(), max: 2, ...(o.schema ? { options: `-c search_path=${o.schema}` } : {}) });
+    scratchPool.on('error', () => undefined);   // the scratch database is dropped with FORCE at the end; an idle connection being cut then is expected, not a failure
     await step('check the restored books', async () => {
       const r = await runIntegrity(scratchPool as Db, o.migrationsDir ? { migrationsDir: o.migrationsDir } : {});
       report.integrity = r;                                                      // kept even when it fails, so the report says what was wrong

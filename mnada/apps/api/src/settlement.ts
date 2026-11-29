@@ -29,6 +29,10 @@ export interface SettlementDeps {
   /** A residual transfer is parked for review if the currency moves more than this since netting (default 100 bps). */
   fxToleranceBps?: number;
   /** A stablecoin leg is not sent, and one in flight raises an alert, if the token's price is further than this from 1 (default 50 bps). */
+  /** Liquidity auction: how long bidding stays open (default 300 s), how far above the estimate a bid may be (default 100 bps), how long one provider has to answer (default 5 s). */
+  auctionSeconds?: number;
+  auctionReserveBps?: number;
+  auctionBidTimeoutMs?: number;
   stablecoinMaxDepegBps?: number;
   /** A stablecoin leg that has not confirmed after this long is asked to cancel; only a confirmed cancel allows the bank fallback (default 900). */
   stablecoinConfirmSeconds?: number;

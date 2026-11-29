@@ -57,6 +57,9 @@ export interface PayoutRequest {
   rail?: 'bank' | 'papss' | 'stablecoin';
   /** For rail 'stablecoin': the token the corridor approves. The partner converts to and from it; Mnada never holds the token or its keys. */
   token?: string;
+  /** Liquidity auction: the partner whose account is debited, and the all-in debit the winning bid committed to. The executor must not charge more. */
+  fundingPartner?: string;
+  agreedDebit?: Money;
   debitCurrency?: CurrencyCode;
   /** Travel-rule data travels with every transfer (plan §9). */
   originator: Party & { registrationNumber: string };
@@ -141,8 +144,29 @@ export interface StablecoinRail extends PayoutAdapter {
   cancel(idempotencyKey: string): Promise<CancelResult>;
 }
 
+// ------------------------------------------------------------------ liquidity auction (M8)
+export interface BidRequest {
+  auctionId: string;
+  /** What the creditor partner must receive, exactly, in its currency. */
+  amount: Money;
+  /** The currency the debtor partner is debited in. The bid is the all-in debit in this currency: price, conversion and fees included. */
+  debitCurrency: CurrencyCode;
+  deadline: Date;
+}
+export type BidResponse =
+  | { kind: 'bid'; debit: Money; validUntil: Date; providerRef: string }
+  | { kind: 'no_bid'; reason: string };
+/**
+ * An approved liquidity provider. It bids once, privately, and if it wins it executes the transfer like any payout partner
+ * (instruct, status by our key, statements, webhooks), so every rule for unknown results and reconciliation applies to it unchanged.
+ */
+export interface LiquidityProvider extends PayoutAdapter {
+  requestBid(req: BidRequest): Promise<BidResponse>;
+}
+
 export interface AdapterRegistry {
   payout(adapterKey: string): PayoutAdapter;
   collection(adapterKey: string): CollectionAdapter;
   stablecoin(adapterKey: string): StablecoinRail;
+  liquidity(adapterKey: string): LiquidityProvider;
 }

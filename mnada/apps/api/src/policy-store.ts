@@ -7,7 +7,7 @@ export async function loadSnapshot(q: Queryable): Promise<PolicySnapshot> {
   const flags = await q.query<{ name: string; enabled: boolean }>('SELECT name, enabled FROM feature_flag');
   const corridors = await q.query<{ source_country: string; destination_country: string; source_currency: string; destination_currency: string; enabled: boolean; min_amount: string; max_amount: string; approved_stablecoin_token: string | null }>('SELECT * FROM corridor');
   const approvals = await q.query<{ country: string; rail: Rail; reference: string; valid_from: Date; valid_to: Date; entered_by: string; confirmed_by: string | null; revoked_at: Date | null }>('SELECT country, rail, reference, valid_from, valid_to, entered_by, confirmed_by, revoked_at FROM approval');
-  const partners = await q.query<{ country: string; type: string; licence_expiry: Date | string; rails: Rail[] }>('SELECT * FROM partner');
+  const partners = await q.query<{ country: string; type: string; licence_expiry: Date | string; rails: Rail[] }>("SELECT * FROM partner WHERE type <> 'liquidity_provider'");
   return {
     flags: Object.fromEntries(flags.rows.map((f) => [f.name, f.enabled])),
     corridors: corridors.rows.map((c): CorridorRule => ({
