@@ -1,4 +1,4 @@
 {
   "files": [],
-  "references": [{ "path": "packages/shared" }, { "path": "apps/api" }]
+  "references": [{ "path": "packages/shared" }, { "path": "packages/domain" }, { "path": "packages/ledger" }, { "path": "apps/api" }]
 }

@@ -24,10 +24,15 @@ Run from the `mnada/` directory.
 - `npm run db:migrate` — apply SQL migrations in `db/migrations` (needs DATABASE_URL)
 - `npm run lint` — ESLint (includes the no-float-money rules)
 - `npm run typecheck` — `tsc -b` across all packages
+- `npm run worker -w @mnada/api` — run the outbox worker (needs DATABASE_URL + auth env)
 - `npm test` — Vitest; database tests run only when TEST_DATABASE_URL is set
 - `npm run check` — lint + typecheck + test (what CI runs)
 
 ## Layout notes
+- `packages/domain` is the pure payment state machine; `packages/ledger` is pure journal validation.
+- In `apps/api/src`: `ledger.ts` (journals, pools, reservations), `payments.ts` (the only way a payment changes state),
+  `idempotency.ts`, `outbox.ts`. Ledger writes MUST run inside a transaction (balance checks are deferred to commit).
+- The database re-enforces the invariants (balanced journals, append-only, pool floor, legal transitions, R4) as a backstop.
 - `packages/shared` holds `Money`, the currency table and redaction helpers.
 - `apps/api` holds config, auth skeleton, audit log, migration runner and the Fastify app.
 - `MNADA_MODE` may only be `simulator` or `testnet` (R8). The API refuses to start otherwise.
