@@ -1,5 +1,7 @@
 # Mnada
 
+> **Start with [`docs/STATUS.md`](docs/STATUS.md)**: what exists, what is left, and who has to supply it.
+
 Instant B2B cross-border settlement orchestration for East Africa. Working name; internal code name only.
 
 **Status: Milestone 5 (portal and operations console, tested in a real browser). Simulators only (R8). Not a bank, wallet or licensed provider (R7).**
