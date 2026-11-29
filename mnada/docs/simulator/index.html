@@ -69,6 +69,10 @@ th { color: var(--muted); font-size: .72rem; text-transform: uppercase; letter-s
 .chk { padding: 8px 10px; border-radius: 6px; font-size: .85rem; margin-top: 8px; } .chk.ok { background: var(--good-soft); color: var(--good); } .chk.no { background: var(--bad-soft); color: var(--bad); }
 details { margin-top: 8px; } summary { cursor: pointer; font-weight: 600; font-size: .85rem; color: var(--accent); }
 .j { font-family: var(--mono); font-size: .76rem; margin: 6px 0 0; padding: 8px; background: var(--panel2); border-radius: 6px; overflow-x: auto; white-space: pre; }
+.chk2 { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; padding: 8px 0; border-bottom: 1px solid var(--line); align-items: start; font-size: .88rem; }
+.chk2 input { width: auto; margin-top: 4px; } .chk2 small { display: block; color: var(--muted); font-size: .78rem; }
+.wire { font-family: var(--mono); font-size: .76rem; background: var(--panel2); border-radius: 6px; padding: 10px; overflow-x: auto; white-space: pre; margin: 6px 0; }
+#mocks td { white-space: normal; vertical-align: top; min-width: 160px; }
 footer { margin-top: 18px; font-size: .8rem; color: var(--muted); max-width: 80ch; }
 @media (prefers-reduced-motion: no-preference) { .t { animation: in .25s ease-out; } @keyframes in { from { opacity: .4; transform: translateY(4px); } } }
 </style>
@@ -117,6 +121,22 @@ footer { margin-top: 18px; font-size: .8rem; color: var(--muted); max-width: 80c
       </section>
     </div>
   </div>
+  <div class="cols" style="margin-top:0">
+    <section class="panel">
+      <h2>What the partner would see (mock wire protocol)</h2>
+      <div id="wire"></div>
+    </section>
+    <section class="panel">
+      <h2>Everything not yet confirmed (mocked)</h2>
+      <p class="muted">These are the things only people, outside parties or infrastructure can supply. Toggle them to see what it would look like. <b>Nothing here records anything.</b> In the real system none of this can be faked: the readiness page says "not ready" until the real evidence is entered by two administrators, and live mode does not exist in this build.</p>
+      <div class="row" style="margin:8px 0"><button type="button" class="sec" id="allReady">Pretend everything arrived</button><button type="button" class="sec" id="noneReady">Clear</button><span class="pill" id="readyCount"></span></div>
+      <div id="ready"></div>
+    </section>
+  </div>
+  <section class="panel">
+    <h2>What is mocked, and what each mock can and cannot show</h2>
+    <div class="scroll"><table><thead><tr><th>Not confirmed yet</th><th>Mock in the repo</th><th>What it shows</th><th>What it cannot show</th></tr></thead><tbody id="mocks"></tbody></table></div>
+  </section>
   <footer>Rates here are samples that are exact reciprocals (1 UGX = 0.04 KES, 1 KES = 25 UGX). Real partners convert at their own rates, and any difference is tracked in a separate FX difference account. The fee is 0.35%, rounded up; the recipient's amount is rounded down. Amounts are whole minor units with no floating point, the same rules as the real engine. Mnada coordinates; the partners hold the money, and this page shows their positions as Mnada's books would record them. Stablecoin, PAPSS and the auction are off by default in the real system, and the route table shows why.</footer>
 </div>
 
@@ -299,7 +319,43 @@ function renderBooks() {
   h += `<details><summary>Journal (latest 14 entries)</summary><div class="j">${esc(S.journals.slice(-14).map((j) => `${j.tid} ${j.text}\n` + j.lines.map((l) => `   ${l.amt > 0n ? 'Dr' : 'Cr'} ${l.acct.padEnd(22)} ${fmt(l.amt < 0n ? -l.amt : l.amt, l.acct.split(':').pop())}`).join('\n')).join('\n'))}</div></details>`;
   $('books').innerHTML = h;
 }
-function render() { renderTransfers(); renderNetting(); renderBooks(); }
+function render() { renderTransfers(); renderNetting(); renderBooks(); renderWire(); }
+
+// ---------------------------------------------------------------- mocked outside parties
+const READY = [
+  ['Written legal opinion on licensing and permitted activity, per country', 'Counsel'], ['Opinion on the stablecoin leg, and regulator approvals', 'Counsel and regulators'],
+  ['Opinion on whether running the auction needs a licence', 'Counsel'], ['Signed agreement with the partner in Uganda', 'Founders'], ['Signed agreement with the partner in Kenya', 'Founders'],
+  ['Partner API specification and a working sandbox, per partner', 'Each partner'], ['Independent penetration test report', 'Security firm'], ['Go-live sign-off: legal', 'Named owner'],
+  ['Go-live sign-off: compliance', 'Named owner'], ['Go-live sign-off: technical', 'Named owner'], ['Managed key service in use', 'Infrastructure'],
+  ['Point-in-time database recovery in place', 'Infrastructure'], ['Real identity provider connected', 'Infrastructure'], ['Alert destination that wakes a person', 'Infrastructure'],
+];
+S.ready = READY.map(() => false);
+function renderReady() {
+  $('ready').innerHTML = READY.map(([t, who], i) => `<label class="chk2" for="rd${i}"><input type="checkbox" id="rd${i}" data-ready="${i}" ${S.ready[i] ? 'checked' : ''}><span>${esc(t)}<small>${esc(who)}</small></span></label>`).join('');
+  const n = S.ready.filter(Boolean).length; const el = $('readyCount'); el.textContent = `${n} of ${READY.length} pretended`; el.className = 'pill ' + (n === READY.length ? 'warn' : '');
+  if (n === READY.length) $('ready').innerHTML += '<div class="chk no" style="margin-top:8px">Even with all of it, this build only runs against simulators and mocks. Switching to live money is a deliberate, reviewed code change after the real evidence is entered; there is no setting for it.</div>';
+}
+function renderWire() {
+  const t = S.transfers.find((x) => x.sent) || S.transfers[0]; const box = $('wire');
+  if (!t) { box.innerHTML = '<p class="muted">Send a transfer to see the exact messages Mnada would exchange with the destination partner.</p>'; return; }
+  const key = t.id; const unk = t.sc === 'unk_paid' || t.sc === 'unk_none';
+  const body = JSON.stringify({ payment_id: 'pay_' + t.id.slice(3), amount: { amount: t.dest.toString(), currency: t.D }, reference: t.id, purpose: 'customer_payout', originator: { name: 'Acme Trading Ltd', country: t.src }, beneficiary: { name: 'Recipient Ltd', country: t.dst, payoutMethod: 'bank' } }, null, 1).replace(/\n\s*/g, ' ');
+  let h = `<p class="muted">Signed with a shared secret. Amounts are digit strings in minor units. A write is never repeated.</p>
+<div class="wire">POST /v1/payouts\nidempotency-key: ${esc(key)}\nx-mnada-signature: &lt;HMAC of the body&gt;\n\n${esc(body)}</div>`;
+  h += unk ? `<div class="wire">... no response (connection dropped)\n=> UNKNOWN. Not retried. Mnada asks instead:\n\nGET /v1/transfers/status?idempotency_key=${esc(key)}\n${t.sc === 'unk_paid' ? '200 {"state":"succeeded","amount":{"amount":"' + t.dest + '","currency":"' + t.D + '"},"external_ref":"' + esc(t.dst.toLowerCase()) + '-payout-1"}' : '404 {"state":"not_found"}'}</div>`
+    : `<div class="wire">202 {"external_ref":"${esc(t.dst.toLowerCase())}-payout-1"}\n(later, signed, from the partner)\nPOST /v1/webhooks/${esc('sim-bank-' + t.dst.toLowerCase())}\n{"type":"payout.succeeded","eventId":"${esc(t.dst.toLowerCase())}-payout-1:payout.succeeded", ...}</div>`;
+  box.innerHTML = h;
+}
+const MOCKS = [
+  ['Partner banks and their APIs', 'Mock partner host with a pretend bank screen (npm run mock-partners)', 'Mnada behaves correctly toward ANY partner that follows the reference protocol: signed calls, idempotent writes, unknown results, reconciliation', 'Any real partner\'s actual API, latency, limits or failures. Needs their specification'],
+  ['Managed key service', 'Mock key service with wrapped keys (npm run kms-wrap)', 'Envelope encryption, keys bound to their id, rotation, fail-closed start when access is withdrawn', 'Real key custody, audit or hardware protection. The mock protects nothing'],
+  ['Pager / alert destination', 'Mock pager that verifies signatures (npm run mock-pager)', 'Alerts open and resolve once each, signed, with the runbook named', 'Waking a person at 3am'],
+  ['Identity provider', 'Development identity provider', 'The sign-in flow with PKCE, roles and a second factor', 'A real provider\'s claims, outages or policies'],
+  ['Screening and FX providers', 'In-process simulators', 'Clear, review, hit and unknown outcomes; sharp rate moves', 'Real match quality or real rates'],
+  ['Legal opinions, agreements, sign-offs, pentest', 'None, on purpose. The readiness page above is a picture only', 'What the go-live checklist would look like when complete', 'Anything. These must be real documents from real people'],
+  ['Point-in-time recovery, TLS, secret store', 'None; the backup and restore drill covers a dump', 'That a backup restores and the books still balance', 'Recovery to a chosen minute'],
+];
+$('mocks').innerHTML = MOCKS.map((r) => `<tr>${r.map((c) => `<td>${esc(c)}</td>`).join('')}</tr>`).join('');
 
 // ---------------------------------------------------------------- actions
 function settle() {
@@ -325,13 +381,16 @@ $('example').addEventListener('click', () => {
   for (const [d, a] of [['ugke', '10,000,000'], ['ugke', '4,000,000'], ['keug', '450,000.00'], ['keug', '120,000.00'], ['ugke', '2,500,000']]) { const c = d === 'ugke' ? 'UGX' : 'KES'; addTransfer(d, parseMajor(a, c), 'normal', true); }
   $('formMsg').textContent = 'Five transfers ran to the end. Now net them on the right.';
 });
-$('reset').addEventListener('click', () => { for (const t of S.transfers) clearTimeout(t.timer); fresh(); $('formMsg').textContent = ''; render(); });
+$('reset').addEventListener('click', () => { for (const t of S.transfers) clearTimeout(t.timer); const keep = S.ready; fresh(); S.ready = keep; renderReady(); $('formMsg').textContent = ''; render(); });
 document.addEventListener('click', (e) => {
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.choose) { const [id, i] = b.dataset.choose.split(':'); choose(id, Number(i)); }
   else if (b.dataset.next) { const t = S.transfers.find((x) => x.id === b.dataset.next); if (t) step(t, false); }
   else if (b.id === 'settle') settle();
+  else if (b.id === 'allReady') { S.ready = READY.map(() => true); renderReady(); }
+  else if (b.id === 'noneReady') { S.ready = READY.map(() => false); renderReady(); }
 });
-document.addEventListener('change', (e) => { if (e.target.id === 'pretend') { S.pretend = e.target.checked; renderNetting(); } if (e.target.id === 'peg') { S.peg = e.target.value.trim(); renderNetting(); } if (e.target.id === 'manual') render(); });
+document.addEventListener('change', (e) => { if (e.target.dataset && e.target.dataset.ready !== undefined) { S.ready[Number(e.target.dataset.ready)] = e.target.checked; renderReady(); } if (e.target.id === 'pretend') { S.pretend = e.target.checked; renderNetting(); } if (e.target.id === 'peg') { S.peg = e.target.value.trim(); renderNetting(); } if (e.target.id === 'manual') render(); });
+renderReady();
 render();
 </script>

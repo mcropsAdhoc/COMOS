@@ -2,7 +2,7 @@ import { HttpPartnerAdapter, PartnerProtocolError } from '@mnada/adapters';
 import { money } from '@mnada/shared';
 import { type FakePartnerServer, SimulatedPartner, startFakePartnerServer } from '@mnada/simulators';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { CHECKS, runConformance } from './conformance.js';
+import { CHECKS, LIQUIDITY_CHECKS, runConformance, runLiquidityConformance, runStablecoinConformance, STABLECOIN_CHECKS } from './conformance.js';
 
 const SECRET = 'a-long-shared-secret-for-tests-only';
 describe('the HTTP partner adapter, over a real connection to a fake partner', () => {
@@ -64,5 +64,30 @@ describe('the HTTP partner adapter, over a real connection to a fake partner', (
     const a = (amount: unknown) => new HttpPartnerAdapter({ adapterKey: 'x', baseUrl: srv.url, secret: SECRET, currencies: ['UGX'], allowInsecureLocalhost: true, fetch: fake({ state: 'succeeded', external_ref: 'r', amount: { amount, currency: 'UGX' } }) });
     expect((await a('1000').status({ idempotencyKey: 'k' })).kind).toBe('succeeded');
     for (const bad of [1000, '10.5', '-5', '1e3', '']) await expect(a(bad).status({ idempotencyKey: 'k' })).rejects.toThrow(/valid amount/);
+  });
+});
+
+describe('the HTTP adapter also carries the stablecoin leg and the auction, over a real connection', () => {
+  let sim: SimulatedPartner; let srv: FakePartnerServer;
+  beforeAll(async () => { sim = new SimulatedPartner('http-sc', SECRET).enableStablecoin('TESTUSD').enableLiquidity(10); sim.setSettlementRate('UGX', 'KES', '0.1'); srv = await startFakePartnerServer(sim, SECRET); });
+  afterAll(async () => { await srv.close(); });
+  const adapter = () => new HttpPartnerAdapter({ adapterKey: 'http-sc', baseUrl: srv.url, secret: SECRET, currencies: ['UGX', 'KES'], rails: ['bank', 'stablecoin'], tokens: ['TESTUSD'], allowInsecureLocalhost: true, timeoutMs: 1500, readRetries: 0 });
+
+  it('passes every stablecoin conformance check: quote, cancel (never "cancelled" for a paid transfer), a held transfer, a chain failure', async () => {
+    const r = await runStablecoinConformance({ key: 'http-sc', adapter: adapter(), token: 'TESTUSD', debitCurrency: 'UGX', creditCurrency: 'KES',
+      driver: { async settleAll() { sim.settleAll(); }, holdNextBeforeBroadcast() { sim.nextChain('held'); }, failNextOnChain() { sim.nextChain('chain_failed'); } } });
+    expect(r.results.filter((x) => !x.ok)).toEqual([]); expect(r.results).toHaveLength(STABLECOIN_CHECKS.length);
+  });
+  it('passes every liquidity-provider conformance check: bids, declines, executes at exactly the agreed debit', async () => {
+    const r = await runLiquidityConformance({ key: 'http-sc', adapter: adapter(), debitCurrency: 'UGX', creditCurrency: 'KES', driver: { async settleAll() { sim.settleAll(); }, declineNextBid() { sim.declineNextBid(); } } });
+    expect(r.results.filter((x) => !x.ok)).toEqual([]); expect(r.results).toHaveLength(LIQUIDITY_CHECKS.length);
+  });
+  it('a cancel that gets no clear answer is thrown as unknown, never read as "cancelled"', async () => {
+    srv.failNext(503);
+    await expect(adapter().cancel('some-key')).rejects.toThrow(PartnerProtocolError);
+  });
+  it('a plain-http partner host is allowed only when named explicitly (a compose service), never otherwise', () => {
+    const mk = (over: object) => new HttpPartnerAdapter({ adapterKey: 'x', baseUrl: 'http://mock-partners:4101', secret: SECRET, currencies: ['UGX'], ...over });
+    expect(() => mk({})).toThrow(/https/); expect(() => mk({ allowInsecureHosts: ['mock-partners'] })).not.toThrow(); expect(() => mk({ allowInsecureHosts: ['other-host'] })).toThrow(/https/);
   });
 });

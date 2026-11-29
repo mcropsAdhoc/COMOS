@@ -27,7 +27,10 @@
     "rehearse": "REHEARSAL_LOG=1 vitest run apps/api/src/ops/rehearsal.db.test.ts",
     "smoke": "tsx apps/api/src/ops/smoke.ts",
     "verify:deploy": "vitest run apps/api/src/deploy.test.ts apps/api/src/ops/smoke.test.ts",
-    "rotate-keys": "tsx apps/api/src/ops/rotate-keys-cli.ts"
+    "rotate-keys": "tsx apps/api/src/ops/rotate-keys-cli.ts",
+    "mock-partners": "tsx apps/api/src/ops/mock-partners-cli.ts",
+    "mock-pager": "tsx apps/api/src/ops/mock-pager.ts",
+    "kms-wrap": "tsx apps/api/src/ops/kms-wrap-cli.ts"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

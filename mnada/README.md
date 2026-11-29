@@ -174,3 +174,6 @@ See `docs/decisions/0013-m11-leftovers-adapter-scaffold-deployment-ui.md`, `docs
 
 ## What M12 adds
 Field-encryption key rotation: a key ring, a re-encryption job (`npm run rotate-keys`) that verifies every row and can be stopped and re-run, a narrow database door for it, and a runbook. See `docs/decisions/0014-m12-key-rotation.md`. A managed key service is still needed.
+
+## What M15 adds
+Mock backends for everything not yet confirmed: a registry that talks the wire protocol to mock partner hosts (with a pretend bank screen), a mock key service with wrapped keys, a mock pager, and compose services for them. See `docs/mocks.md` and `docs/decisions/0015-m15-mocks.md`. Legal documents, sign-offs and the pentest are deliberately not mocked.

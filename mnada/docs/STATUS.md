@@ -8,6 +8,9 @@ Mnada coordinates cross-border B2B settlement between licensed partners: it nets
 ## Try it
 `docs/simulator/index.html` is a self-contained, in-browser simulator of mock transfers (open it in any browser, no server). It mirrors the engine's money rules (fee rounded up, recipient amount rounded down, offset = the smaller direction) and the lifecycle, including screening hits, wrong amounts, liquidity shortage and unknown payout results. It is a teaching aid with sample rates, not the real system; the real portal runs with `npm run up` or `npm run e2e`.
 
+## Mocks
+Everything not yet confirmed has a labelled mock (partner banks over the wire protocol, a key service, a pager) except the things that must be real documents. See `docs/mocks.md` and decision 0015.
+
 ## What exists
 | Area | Where |
 |---|---|

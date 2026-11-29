@@ -1,6 +1,5 @@
-import { ScreeningSimulator, SimulatedRegistry, FxRateSimulator } from '@mnada/simulators';
+import { buildBackends } from './runtime.js';
 import { loadConfig } from './config.js';
-import { KeyRing } from './crypto.js';
 import { createPool } from './db.js';
 import { processBatch, type Handler } from './outbox.js';
 import { runNetting } from './netting.js';
@@ -11,12 +10,12 @@ import { advance, sweep, type SettlementDeps } from './settlement.js';
 import { reconcileStatements } from './statements.js';
 
 const config = loadConfig();
-if (config.MNADA_MODE !== 'simulator') throw new Error('only simulator adapters exist so far (R8): real adapters need partner specs and sandbox access');
-if (!config.FIELD_ENCRYPTION_KEY) throw new Error('FIELD_ENCRYPTION_KEY is required');
+// R8: only simulators and mocks exist. A real partner needs a specification, a sandbox and an agreement, and wiring it in is a reviewed change.
+const backends = await buildBackends(config);
+for (const line of backends.describe) console.log(line);
 const db = createPool(config.DATABASE_URL);
 const deps: SettlementDeps = {
-  db, adapters: new SimulatedRegistry(), fx: new FxRateSimulator(), screening: new ScreeningSimulator(),
-  fieldKeys: KeyRing.fromConfig({ ...config, FIELD_ENCRYPTION_KEY: config.FIELD_ENCRYPTION_KEY }),
+  db, adapters: backends.adapters, fx: backends.fx, screening: backends.screening, fieldKeys: backends.fieldKeys,
   stablecoinMaxDepegBps: config.STABLECOIN_MAX_DEPEG_BPS, stablecoinConfirmSeconds: config.STABLECOIN_CONFIRM_SECONDS,
   auctionSeconds: config.AUCTION_SECONDS, auctionReserveBps: config.AUCTION_RESERVE_BPS,
 };

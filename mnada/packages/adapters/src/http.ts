@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { CURRENCY_CODES, type CurrencyCode, type Money, money } from '@mnada/shared';
 import type {
+  BidRequest, BidResponse, CancelResult, LiquidityProvider, StablecoinQuote, StablecoinRail,
   AdapterResult, AdapterStatus, Capabilities, CollectionAdapter, CollectionRequest, PayoutAdapter, PayoutRequest, RefundRequest,
   StatementLine, StatusQuery, WebhookEvent, WebhookEventType,
 } from './index.js';
@@ -27,10 +28,14 @@ export interface HttpPartnerConfig {
   secret: string;
   currencies: readonly CurrencyCode[];
   rails?: readonly string[];
+  /** Stablecoin tokens this partner moves (empty: none). */
+  tokens?: readonly string[];
   timeoutMs?: number;
   readRetries?: number;
   /** Tests only: allow plain http to localhost. */
   allowInsecureLocalhost?: boolean;
+  /** Simulator and testnet only: host names (for example a compose service) allowed over plain http. Never set against a real partner. */
+  allowInsecureHosts?: readonly string[];
   fetch?: typeof fetch;
 }
 
@@ -47,18 +52,19 @@ function readMoney(v: unknown, what: string): Money {
 const str = (v: unknown, what: string): string => { if (typeof v !== 'string' || v.length === 0 || v.length > 200) throw new PartnerProtocolError(`${what}: missing`); return v; };
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-export class HttpPartnerAdapter implements PayoutAdapter, CollectionAdapter {
+export class HttpPartnerAdapter implements PayoutAdapter, CollectionAdapter, StablecoinRail, LiquidityProvider {
   readonly adapterKey: string;
   private readonly base: URL; private readonly timeoutMs: number; private readonly readRetries: number; private readonly doFetch: typeof fetch;
   constructor(private readonly cfg: HttpPartnerConfig) {
     this.adapterKey = cfg.adapterKey; this.base = new URL(cfg.baseUrl);
     const local = ['localhost', '127.0.0.1', '[::1]'].includes(this.base.hostname);
-    if (this.base.protocol !== 'https:' && !(cfg.allowInsecureLocalhost && local && this.base.protocol === 'http:')) throw new Error('a partner must be reached over https');
+    const allowedHost = (cfg.allowInsecureHosts ?? []).includes(this.base.hostname);
+    if (this.base.protocol !== 'https:' && !((cfg.allowInsecureLocalhost && local || allowedHost) && this.base.protocol === 'http:')) throw new Error('a partner must be reached over https');
     if (cfg.secret.length < 16) throw new Error('the partner secret is too short');
     this.timeoutMs = cfg.timeoutMs ?? 10_000; this.readRetries = cfg.readRetries ?? 2; this.doFetch = cfg.fetch ?? fetch;
   }
 
-  capabilities(): Capabilities { return { rails: this.cfg.rails ?? ['bank'], currencies: this.cfg.currencies, statusByIdempotencyKey: true }; }
+  capabilities(): Capabilities { return { rails: this.cfg.rails ?? ['bank'], currencies: this.cfg.currencies, statusByIdempotencyKey: true, ...(this.cfg.tokens?.length ? { tokens: this.cfg.tokens } : {}) }; }
 
   /** One signed call. Throws on anything that is not a clear, authentic answer. Returns the status and parsed body of a clear one. */
   private async call(method: 'GET' | 'POST', path: string, opts: { body?: unknown; key?: string; query?: Record<string, string> } = {}): Promise<{ status: number; json: Record<string, unknown> }> {
@@ -127,6 +133,31 @@ export class HttpPartnerAdapter implements PayoutAdapter, CollectionAdapter {
       direction: l.direction === 'in' ? 'in' : l.direction === 'out' ? 'out' : (() => { throw new PartnerProtocolError('bad direction'); })(),
       amount: readMoney(l.amount, 'statement amount'), occurredAt: new Date(str(l.occurred_at, 'occurred_at')), description: typeof l.description === 'string' ? l.description.slice(0, 200) : '',
     }));
+  }
+
+  // ---- stablecoin leg: the provider answers a price, and says honestly whether a transfer can still be stopped
+  async quote(token: string): Promise<StablecoinQuote> {
+    const { status, json } = await this.read('/v1/stablecoin/quote', { token });
+    if (status !== 200) throw new PartnerProtocolError(`no quote (status ${status})`);
+    const price = str(json.price, 'price'); if (!/^\d{1,12}(\.\d{1,18})?$/.test(price)) throw new PartnerProtocolError('price is not plain decimal text');
+    return { token: str(json.token, 'token'), price, asOf: new Date(str(json.as_of, 'as_of')) };
+  }
+  /** Not retried: a cancel that gets no clear answer is unknown, and "unknown" never allows a fallback. */
+  async cancel(idempotencyKey: string): Promise<CancelResult> {
+    const { status, json } = await this.call('POST', '/v1/transfers/cancel', { body: { idempotency_key: idempotencyKey }, key: idempotencyKey });
+    if (status === 404) return 'not_found';
+    if (status !== 200 || !['cancelled', 'too_late', 'not_found'].includes(String(json.result))) throw new PartnerProtocolError('unclear answer to a cancel');
+    return json.result as CancelResult;
+  }
+
+  // ---- liquidity auction: one private bid per request
+  async requestBid(req: BidRequest): Promise<BidResponse> {
+    const { status, json } = await this.call('POST', '/v1/bids', { body: { auction_id: req.auctionId, amount: wireMoney(req.amount), debit_currency: req.debitCurrency, deadline: req.deadline.toISOString() }, key: `bid:${req.auctionId}` });
+    if (status !== 200) throw new PartnerProtocolError(`bid request answered ${status}`);
+    if (json.kind === 'no_bid') return { kind: 'no_bid', reason: typeof json.reason === 'string' ? json.reason.slice(0, 200) : 'declined' };
+    if (json.kind !== 'bid') throw new PartnerProtocolError('unclear answer to a bid request');
+    const at = new Date(str(json.valid_until, 'valid_until')); if (Number.isNaN(at.getTime())) throw new PartnerProtocolError('bad time');
+    return { kind: 'bid', debit: readMoney(json.debit, 'debit'), validUntil: at, providerRef: str(json.provider_ref, 'provider_ref') };
   }
 
   verifyWebhook(headers: Record<string, string | undefined>, body: Uint8Array): WebhookEvent {

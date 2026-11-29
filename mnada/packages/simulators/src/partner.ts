@@ -244,6 +244,11 @@ export class SimulatedPartner implements PayoutAdapter, CollectionAdapter, Stabl
     for (let i = 0; i < copies; i++) this.emit({ eventId: `${externalRef}:collection.received`, type: 'collection.received', externalRef, amount, occurredAt: this.clock(), sequence: ++this.seq });
   }
 
+  /** What a pretend bank screen needs: collections waiting for a buyer to pay, and transfers waiting to complete. */
+  pendingCollections(): Array<{ externalRef: string; idempotencyKey: string; amount: Money }> {
+    return [...this.records.values()].filter((r) => r.kind === 'collection' && r.state === 'pending').map((r) => ({ externalRef: r.externalRef, idempotencyKey: r.idempotencyKey, amount: r.amount }));
+  }
+  pendingTransfers(): number { return [...this.records.values()].filter((r) => r.state === 'pending' && r.kind !== 'collection' && r.chain !== 'stuck').length; }
   /** For tests: the partner-side reference for one of our idempotency keys. */
   refFor(idempotencyKey: string): string | undefined { return this.records.get(idempotencyKey)?.externalRef; }
 

@@ -41,12 +41,24 @@ services:
     environment:
       MNADA_MODE: simulator
       DATABASE_URL: postgres://mnada:mnada_dev_only@postgres:5432/mnada
-      FIELD_ENCRYPTION_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+      # Everything below the partners and the key service is a MOCK (see docs/decisions/0015-m15-mocks.md): nothing here is real, and none of it is a secret.
+      FIELD_ENCRYPTION_KMS: simulator
+      FIELD_ENCRYPTION_KEY_ID: mock-1
+      # A data key wrapped by the MOCK key service (npm run kms-wrap -- mock-1). Worthless outside this compose file.
+      FIELD_ENCRYPTION_WRAPPED_KEYS: mock-1:h1d70jDc3/11GiBgpvwp3Dqgu7QFr/PDwHjN1/zSSrY67RC+I87U6fyfeEHK1NjXg4Xpx/Kvi0+giJpA
+      PARTNER_REGISTRY: http
+      PARTNER_INSECURE_HOSTS: mock-partners
+      PARTNER_SECRET_UG: mock-secret-sim-bank-ug
+      PARTNER_SECRET_KE: mock-secret-sim-bank-ke
+      PARTNER_ENDPOINTS: '{"sim-bank-ug":{"url":"http://mock-partners:4101","secretEnv":"PARTNER_SECRET_UG","currencies":["UGX","KES"],"rails":["bank"]},"sim-bank-ke":{"url":"http://mock-partners:4102","secretEnv":"PARTNER_SECRET_KE","currencies":["UGX","KES"],"rails":["bank"]}}'
+      ALERT_WEBHOOK_URL: http://mock-pager:4200/
+      ALERT_WEBHOOK_SECRET: mock-pager-secret-0123456789
       OIDC_ISSUER: http://localhost:8081
       OIDC_AUDIENCE: mnada-api
       OIDC_JWKS_URI: http://idp:8081/jwks
     depends_on:
       seed: { condition: service_completed_successfully }
+      mock-partners: { condition: service_started }
 
   api:
     build: .
@@ -55,13 +67,49 @@ services:
     environment:
       MNADA_MODE: simulator
       DATABASE_URL: postgres://mnada:mnada_dev_only@postgres:5432/mnada
-      # Throwaway development key (32 zero bytes, base64). Never reuse. Production uses a managed key service.
-      FIELD_ENCRYPTION_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+      # Everything below the partners and the key service is a MOCK (see docs/decisions/0015-m15-mocks.md): nothing here is real, and none of it is a secret.
+      FIELD_ENCRYPTION_KMS: simulator
+      FIELD_ENCRYPTION_KEY_ID: mock-1
+      # A data key wrapped by the MOCK key service (npm run kms-wrap -- mock-1). Worthless outside this compose file.
+      FIELD_ENCRYPTION_WRAPPED_KEYS: mock-1:h1d70jDc3/11GiBgpvwp3Dqgu7QFr/PDwHjN1/zSSrY67RC+I87U6fyfeEHK1NjXg4Xpx/Kvi0+giJpA
+      PARTNER_REGISTRY: http
+      PARTNER_INSECURE_HOSTS: mock-partners
+      PARTNER_SECRET_UG: mock-secret-sim-bank-ug
+      PARTNER_SECRET_KE: mock-secret-sim-bank-ke
+      PARTNER_ENDPOINTS: '{"sim-bank-ug":{"url":"http://mock-partners:4101","secretEnv":"PARTNER_SECRET_UG","currencies":["UGX","KES"],"rails":["bank"]},"sim-bank-ke":{"url":"http://mock-partners:4102","secretEnv":"PARTNER_SECRET_KE","currencies":["UGX","KES"],"rails":["bank"]}}'
+      ALERT_WEBHOOK_URL: http://mock-pager:4200/
+      ALERT_WEBHOOK_SECRET: mock-pager-secret-0123456789
       OIDC_ISSUER: http://localhost:8081
       OIDC_AUDIENCE: mnada-api
       OIDC_JWKS_URI: http://idp:8081/jwks
     depends_on:
       seed: { condition: service_completed_successfully }
+
+  # MOCK partners: two pretend partner banks speaking the reference wire protocol. Open http://localhost:4101/_mock/ (Uganda) and :4102 (Kenya):
+  # when a payment is waiting for funds, press "Simulate payment" on the Uganda screen. Payouts complete a few seconds after they are accepted.
+  mock-partners:
+    build: .
+    restart: unless-stopped
+    healthcheck: { disable: true }
+    command: ["node", "apps/api/dist/ops/mock-partners-cli.js"]
+    ports: ["4101:4101", "4102:4102"]
+    environment:
+      MOCK_PARTNERS: "sim-bank-ug:4101,sim-bank-ke:4102"
+      MOCK_HOST: 0.0.0.0
+      API_URL: http://api:3000
+      MOCK_AUTO_SETTLE_SECONDS: "3"
+
+  # MOCK pager: shows the alerts Mnada sends. It wakes nobody. http://localhost:4200/
+  mock-pager:
+    build: .
+    restart: unless-stopped
+    healthcheck: { disable: true }
+    command: ["node", "apps/api/dist/ops/mock-pager.js"]
+    ports: ["4200:4200"]
+    environment:
+      ALERT_WEBHOOK_SECRET: mock-pager-secret-0123456789
+      MOCK_PAGER_HOST: 0.0.0.0
+      MOCK_PAGER_PORT: "4200"
 
   # The development identity provider: ANY user id signs in. Simulator mode only; it refuses to start otherwise (R8).
   idp:

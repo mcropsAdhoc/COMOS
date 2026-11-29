@@ -26,7 +26,7 @@ export interface FakePartnerServer {
  * It exists so the HTTP adapter can be exercised over a real network connection, including the cases that matter: a connection cut before or
  * after the partner acted, a 503, a wrong signature, a slow answer. It is a test double for the PROTOCOL, not a model of any real partner.
  */
-export async function startFakePartnerServer(sim: SimulatedPartner, secret: string): Promise<FakePartnerServer> {
+export async function startFakePartnerServer(sim: SimulatedPartner, secret: string, opts: { host?: string; port?: number; extra?: (req: IncomingMessage, res: ServerResponse, url: URL, body: Buffer) => Promise<boolean> } = {}): Promise<FakePartnerServer> {
   const hits: Record<string, number> = {}; let failStatus: number | null = null; let corrupt = false; let delay = 0;
   const readBody = (req: IncomingMessage) => new Promise<Buffer>((res) => { const c: Buffer[] = []; req.on('data', (d: Buffer) => c.push(d)); req.on('end', () => res(Buffer.concat(c))); });
   const reply = async (res: ServerResponse, status: number, body: object) => {
@@ -39,6 +39,7 @@ export async function startFakePartnerServer(sim: SimulatedPartner, secret: stri
   const server: Server = createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://x'); const route = `${req.method} ${url.pathname}`; hits[route] = (hits[route] ?? 0) + 1;
     const raw = await readBody(req);
+    if (opts.extra && (await opts.extra(req, res, url, raw))) return;     // mock-only routes (a pretend bank screen, controls): never part of the protocol
     const expected = sig(secret, req.method === 'POST' ? raw : `${url.pathname}${url.search}`);
     const given = Buffer.from(String(req.headers['x-mnada-signature'] ?? ''), 'hex'); const want = Buffer.from(expected, 'hex');
     if (given.length !== want.length || !timingSafeEqual(given, want)) return reply(res, 401, { reason: 'bad request signature' });
@@ -69,14 +70,22 @@ export async function startFakePartnerServer(sim: SimulatedPartner, secret: stri
         const lines = await sim.statement(new Date(url.searchParams.get('from') ?? 0), new Date(url.searchParams.get('to') ?? Date.now()));
         return reply(res, 200, { lines: lines.map((l) => ({ external_ref: l.externalRef, idempotency_key: l.idempotencyKey, direction: l.direction, amount: wire(l.amount), occurred_at: l.occurredAt.toISOString(), description: l.description })) });
       }
+      if (route === 'GET /v1/stablecoin/quote') {
+        const q = await sim.quote(url.searchParams.get('token') ?? ''); return reply(res, 200, { token: q.token, price: q.price, as_of: q.asOf.toISOString() });
+      }
+      if (route === 'POST /v1/transfers/cancel') return reply(res, 200, { result: await sim.cancel(String(b.idempotency_key ?? '')) });
+      if (route === 'POST /v1/bids') {
+        const r = await sim.requestBid({ auctionId: b.auction_id, amount: unwire(b.amount), debitCurrency: b.debit_currency, deadline: new Date(b.deadline) });
+        return reply(res, 200, r.kind === 'bid' ? { kind: 'bid', debit: wire(r.debit), valid_until: r.validUntil.toISOString(), provider_ref: r.providerRef } : { kind: 'no_bid', reason: r.reason });
+      }
       return reply(res, 404, { reason: 'no such route' });
     } catch (e) {
       if (e instanceof SimulatedTimeout) { req.socket.destroy(); return; }    // the connection dies: the caller cannot know whether the partner acted
       return reply(res, 400, { reason: e instanceof Error ? e.message : 'bad request' });
     }
   });
-  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  await new Promise<void>((r) => server.listen(opts.port ?? 0, opts.host ?? '127.0.0.1', r));
   const port = (server.address() as { port: number }).port;
-  return { url: `http://127.0.0.1:${port}`, hits, failNext: (s) => { failStatus = s; }, corruptNextSignature: () => { corrupt = true; }, delayNext: (ms) => { delay = ms; },
+  return { url: `http://${opts.host && opts.host !== '0.0.0.0' ? opts.host : '127.0.0.1'}:${port}`, hits, failNext: (s) => { failStatus = s; }, corruptNextSignature: () => { corrupt = true; }, delayNext: (ms) => { delay = ms; },
     close: () => new Promise<void>((r) => { server.closeAllConnections(); server.close(() => r()); }) };
 }

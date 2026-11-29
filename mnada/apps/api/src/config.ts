@@ -16,6 +16,18 @@ const schema = z.object({
   OIDC_JWKS_URI: z.string().url(),
   /** Dev-only local key (base64, 32 bytes). Production uses a managed key service (plan §9). */
   FIELD_ENCRYPTION_KEY: z.string().min(1).optional(),
+  /** 'simulator' uses the MOCK key service (envelope encryption with wrapped keys). There is no real key service yet. */
+  FIELD_ENCRYPTION_KMS: z.enum(['none', 'simulator']).default('none'),
+  /** id:wrapped,id:wrapped, made with `npm run kms-wrap`. Needed when FIELD_ENCRYPTION_KMS is not 'none'. */
+  FIELD_ENCRYPTION_WRAPPED_KEYS: z.string().optional(),
+  /** Development value that seeds the mock key service. It protects nothing. */
+  KMS_SIMULATOR_MASTER_KEY: z.string().min(8).optional(),
+  /** 'simulator': in-process mock partners. 'http': each partner is reached over the reference wire protocol at PARTNER_ENDPOINTS (a mock host now, a partner's sandbox later). */
+  PARTNER_REGISTRY: z.enum(['simulator', 'http']).default('simulator'),
+  /** JSON: { "<partner key>": { "url": "...", "secretEnv": "NAME_OF_SECRET_VARIABLE", "currencies": ["UGX"], "rails": ["bank"], "tokens": [] } } */
+  PARTNER_ENDPOINTS: z.string().optional(),
+  /** Host names (for example a compose service) allowed over plain http. For mock partners only. */
+  PARTNER_INSECURE_HOSTS: z.string().optional(),
   /** The id stored beside everything encrypted under FIELD_ENCRYPTION_KEY. Change it when you rotate, and list the old key in FIELD_ENCRYPTION_OLD_KEYS (id:base64,id:base64) until `npm run rotate-keys` has re-encrypted everything. */
   FIELD_ENCRYPTION_KEY_ID: z.string().regex(/^[a-z0-9._-]{1,40}$/).default('local-dev-1'),
   FIELD_ENCRYPTION_OLD_KEYS: z.string().optional(),
@@ -48,5 +60,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (parsed.data.MNADA_MODE === 'testnet' && (!parsed.data.DATABASE_URL_TENANT || !parsed.data.DATABASE_URL_STAFF)) {
     throw new Error('invalid configuration: testnet mode requires DATABASE_URL_TENANT and DATABASE_URL_STAFF (separate database logins)');
   }
+  if (parsed.data.PARTNER_REGISTRY === 'http' && !parsed.data.PARTNER_ENDPOINTS) throw new Error('invalid configuration: PARTNER_REGISTRY=http requires PARTNER_ENDPOINTS');
+  if (parsed.data.FIELD_ENCRYPTION_KMS !== 'none' && !parsed.data.FIELD_ENCRYPTION_WRAPPED_KEYS) throw new Error('invalid configuration: FIELD_ENCRYPTION_KMS requires FIELD_ENCRYPTION_WRAPPED_KEYS');
+  if (parsed.data.FIELD_ENCRYPTION_KMS === 'none' && !parsed.data.FIELD_ENCRYPTION_KEY) throw new Error('invalid configuration: FIELD_ENCRYPTION_KEY is required (or use a key service)');
   return parsed.data;
 }

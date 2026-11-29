@@ -3,7 +3,7 @@ import { loadConfig } from './config.js';
 
 const base = {
   DATABASE_URL: 'postgres://x', OIDC_ISSUER: 'https://idp.example.test', OIDC_AUDIENCE: 'mnada',
-  OIDC_JWKS_URI: 'https://idp.example.test/jwks',
+  OIDC_JWKS_URI: 'https://idp.example.test/jwks', FIELD_ENCRYPTION_KEY: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
 };
 
 describe('config (R8)', () => {

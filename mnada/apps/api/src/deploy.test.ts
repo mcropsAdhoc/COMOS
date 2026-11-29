@@ -56,14 +56,16 @@ describe('deployment files', () => {
 
   const compose = read('docker-compose.yml');
   it('compose is development-only and says so; every service runs in simulator mode', () => {
-    expect(compose).toMatch(/Local development only/);
+    expect(compose).toMatch(/Local development only/); expect(compose).toMatch(/MOCK partners/); expect(compose).toMatch(/MOCK pager/);
     expect(compose).not.toMatch(/MNADA_MODE:\s*(testnet|live)/);
     for (const m of compose.matchAll(/MNADA_MODE:\s*(\S+)/g)) expect(m[1]).toBe('simulator');
   });
   it('compose holds no credential other than the throwaway database login and the labelled zero development key', () => {
     const secrets = [...compose.matchAll(/^\s+(\w*(?:PASSWORD|SECRET|TOKEN|KEY|PASSPHRASE)\w*):\s*(.+)$/gm)].map((m) => [m[1], m[2]!.trim()] as const);
-    for (const [k] of secrets) expect(['POSTGRES_PASSWORD', 'FIELD_ENCRYPTION_KEY'], `${k} is set in compose`).toContain(k);
-    expect(compose).toMatch(/mnada_dev_only/); expect(compose).toMatch(/Throwaway development key/);
+    const allowed = ['POSTGRES_PASSWORD', 'FIELD_ENCRYPTION_KEY', 'FIELD_ENCRYPTION_KEY_ID', 'FIELD_ENCRYPTION_WRAPPED_KEYS', 'PARTNER_SECRET_UG', 'PARTNER_SECRET_KE', 'ALERT_WEBHOOK_SECRET', 'PARTNER_ENDPOINTS'];
+    for (const [k] of secrets) expect(allowed, `${k} is set in compose`).toContain(k);
+    for (const [k, v] of secrets) if (/^(PARTNER_SECRET_|ALERT_WEBHOOK_SECRET)/.test(k!)) expect(v!, `${k} must be an obvious mock value`).toMatch(/^mock-/);
+    expect(compose).toMatch(/mnada_dev_only/); expect(compose).toMatch(/MOCK/);
   });
   it('every command compose runs exists in the source', () => {
     for (const m of compose.matchAll(/apps\/api\/dist\/([\w-]+)\.js/g)) expect(existsSync(join(ROOT, 'apps/api/src', `${m[1]}.ts`)), `${m[1]}.ts`).toBe(true);
