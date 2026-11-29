@@ -179,8 +179,14 @@ describe('the portal and console, in a real browser, against the real API and si
     it('operations net the paid payment; the residual transfer to the partner goes out and the batch settles', async () => {
       const ops = await as({ sub: 'ops-1', roles: ['mnada_operations'] });
       await ops.goto('/console/netting');
+      e.pauseSweeps(true);                                                       // hold the engine so the planned-but-not-sent state can be seen
       await press(ops, ops.getByRole('button', { name: 'Net all paid payments now' }));
       expect(await ops.innerText('main')).toContain('sim-bank-ke ↔ sim-bank-ug');
+      expect(await ops.getByRole('button', { name: 'Ask approved providers to bid for this transfer' }).count()).toBe(1);   // only while nothing has been sent
+      expect(await ops.getByRole('button', { name: 'Propose closing it' }).count()).toBe(0);                                    // and only for a stablecoin transfer in flight
+      const viewer = await as({ sub: 'compliance-1', roles: ['compliance_officer'] }); await viewer.goto('/console/netting');
+      expect(await viewer.getByRole('button', { name: 'Ask approved providers to bid for this transfer' }).count()).toBe(0);   // operations only
+      e.pauseSweeps(false);
       expect(await ops.innerText('main')).toMatch(/Offset\s*KES 0 \(0\.00%\)/);
       expect(await ops.innerText('main')).toMatch(/Crosses the border\s*KES 34379250/);
       // the engine plans, re-checks policy and the rate, then sends: wait until it has actually been sent before the partner can complete it

@@ -50,12 +50,12 @@ export async function startE2E(): Promise<E2E> {
   await app.listen({ port: apiPort, host: '127.0.0.1' });
 
   // The worker, in this process: each state change drives the payment's next system step; sweeps handle polls and timers.
-  let running = true; let lastSweep = 0;
+  let running = true; let lastSweep = 0; let sweepsPaused = false;
   const engine = (async () => {
     while (running) {
       try {
         await processBatch(db, { 'payment.state_changed': async (m) => { await advance(d, String(m.payload.paymentId)); } });
-        if (Date.now() - lastSweep > 1000) { await sweep(d); lastSweep = Date.now(); }
+        if (!sweepsPaused && Date.now() - lastSweep > 1000) { await sweep(d); lastSweep = Date.now(); }
       } catch { /* the next pass tries again */ }
       await new Promise((r) => setTimeout(r, 150));
     }
@@ -76,7 +76,9 @@ export async function startE2E(): Promise<E2E> {
       if (!r.ok) throw new Error(`webhook refused: ${r.status}`);
     }
   };
+  const pauseSweeps = (on: boolean) => { sweepsPaused = on; };
   return {
+    pauseSweeps,
     webUrl, apiUrl, idpUrl, db, ug, ke, d, fx,
     async buyerPays(paymentId) {
       const p = (await db.query<{ amount: string; currency: string }>('SELECT amount::text, currency FROM payment WHERE id=$1', [paymentId])).rows[0]!;
