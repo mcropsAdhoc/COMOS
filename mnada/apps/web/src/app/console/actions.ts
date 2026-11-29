@@ -56,7 +56,7 @@ export async function acceptFxMoveAction(f: FormData) {
   await attempt(() => '/console/netting', 'Accepted. The transfer will go ahead.', '/console/netting', () => post(f, `/v1/ops/netting-batches/${text(f, 'id')}/accept-fx-move`, { reason: reasonOf(f) }));
 }
 export async function reconcileAction(f: FormData) {
-  await attempt(() => '/console/reconciliation', 'Reconciliation finished.', '/console/reconciliation', async () => {
+  await attempt((r) => `/console/reconciliation${r}`, 'Reconciliation finished.', '/console/reconciliation', async () => {
     const days = Math.min(Math.max(Number.parseInt(text(f, 'days') || '2', 10) || 2, 1), 31);
     const to = new Date(); const from = new Date(to.getTime() - days * 86_400_000);
     const r = await api<Record<string, number>>('/v1/ops/reconciliations', { method: 'POST', idempotencyKey: text(f, 'idem'), body: { adapterKey: text(f, 'adapterKey'), from: from.toISOString(), to: to.toISOString() } });

@@ -162,7 +162,8 @@ describe('the portal and console, in a real browser, against the real API and si
       expect(await ops.innerText('main')).toContain('sim-bank-ke ↔ sim-bank-ug');
       expect(await ops.innerText('main')).toMatch(/Offset\s*KES 0 \(0\.00%\)/);
       expect(await ops.innerText('main')).toMatch(/Crosses the border\s*KES 34379250/);
-      await expect.poll(async () => { await ops.reload(); return (await ops.locator('section.card .badge').first().innerText()).trim(); }, { timeout: 30_000, interval: 500 }).toMatch(/residual_instructed|residual_pending/);
+      // the engine plans, re-checks policy and the rate, then sends: wait until it has actually been sent before the partner can complete it
+      await expect.poll(async () => { await ops.reload(); return (await ops.locator('section.card .badge').first().innerText()).trim(); }, { timeout: 30_000, interval: 500 }).toBe('residual_instructed');
       await e.settlePartners();
       await expect.poll(async () => { await ops.reload(); return (await ops.locator('section.card .badge').first().innerText()).trim(); }, { timeout: 30_000, interval: 500 }).toBe('settled');
     });
@@ -262,7 +263,7 @@ describe('the portal and console, in a real browser, against the real API and si
     const SLOW_3G = { offline: false, latency: 400, downloadThroughput: (400 * 1024) / 8, uploadThroughput: (400 * 1024) / 8 };
     /** Weight is what crossed the network for the page and everything it loaded. */
     async function measure(page: Page, path: string) {
-      const cdp = await page.context().newCDPSession(page); await cdp.send('Network.enable'); await cdp.send('Network.emulateNetworkConditions', SLOW_3G);
+      const cdp = await page.context().newCDPSession(page); await cdp.send('Network.enable'); await cdp.send('Network.setCacheDisabled', { cacheDisabled: true }); await cdp.send('Network.emulateNetworkConditions', SLOW_3G);   // a cold load: sign-in already cached the scripts
       let bytes = 0; cdp.on('Network.loadingFinished', (ev: { encodedDataLength: number }) => { bytes += ev.encodedDataLength; });
       const t0 = Date.now(); await page.goto(path, { waitUntil: 'load', timeout: 60_000 }); const ms = Date.now() - t0;
       await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }); await cdp.detach();
@@ -277,10 +278,13 @@ describe('the portal and console, in a real browser, against the real API and si
         const scroll = await m.evaluate(() => ({ sw: document.documentElement.scrollWidth, iw: window.innerWidth }));
         expect(scroll.sw, `${path} scrolls sideways`).toBeLessThanOrEqual(scroll.iw);
         const small = await m.evaluate(() => [...document.querySelectorAll('a, button, input:not([type=hidden]), select, textarea')].filter((el) => {
+          // eslint-disable-next-line no-restricted-syntax -- 43.5 is a pixel size (44 less rounding), not money
           const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && r.left >= 0 && r.height < 43.5;
         }).map((el) => `${el.tagName.toLowerCase()} "${(el.textContent || (el as HTMLInputElement).name || '').trim().slice(0, 30)}"`));
         expect(small, `${path} has controls smaller than 44px`).toEqual([]);
         expect(await m.locator('meta[name="viewport"]').count()).toBe(1);
+        // tables become stacked cards on a phone, with each value labelled, rather than a cramped grid
+        for (const row of await m.locator('table.stack tbody tr').all()) expect(await row.evaluate((el) => getComputedStyle(el).display), `${path} table rows are not stacked`).toBe('block');
       }
     });
 
@@ -288,7 +292,7 @@ describe('the portal and console, in a real browser, against the real API and si
       for (const path of pagesToCheck()) {
         const m = await as({ sub: 'maker-1', roles: ['business_maker'], org: orgId }, { mobile: true });   // a fresh browser each time: nothing cached
         const { bytes, ms } = await measure(m, path);
-        expect(bytes, `${path} transferred ${Math.round(bytes / 1024)} KB`).toBeLessThan(300 * 1024);
+        expect(bytes, `${path} transferred ${(bytes / 1024).toFixed(0)} KB`).toBeLessThan(Number(process.env.E2E_BUDGET_KB ?? 200) * 1024);
         expect(ms, `${path} took ${ms} ms`).toBeLessThan(20_000);
         expect(await m.locator('h1').first().isVisible()).toBe(true);
       }

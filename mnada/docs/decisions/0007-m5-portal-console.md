@@ -32,7 +32,7 @@ answer to "usable on a small phone over a slow connection". It is exercised by a
   meta refresh (no script).
 - **R7** is enforced two ways: a source scan of every screen's text (`apps/web/src/copy.test.ts`), and a scan of the text of every page the browser
   test visits. The footer on every page says Mnada does not hold the money and that partners receive and pay out.
-- **Data budget.** The browser test fails a page that transfers more than 300 KB cold on slow 3G or takes more than 20 s to load; controls under 44 px
+- **Data budget.** The browser test fails a page that transfers more than 200 KB cold on slow 3G or takes more than 20 s to load; controls under 44 px
   or any sideways scroll at 360 px wide also fail.
 
 ## API additions for the screens
@@ -53,3 +53,6 @@ answer to "usable on a small phone over a slow connection". It is exercised by a
   size, but has had no audit with assistive technology.
 - **Languages.** English only; Swahili and French are the obvious next ones for the launch region.
 - **The e2e run is not part of `npm test`** (it builds the portal and needs a browser). CI runs it as its own job.
+- **Docker and Compose for the portal and identity provider are written but have not been run** (no Docker daemon in the build environment). The
+  browser test runs the same code outside Docker. Partner simulators are still in-process, so a Compose stack cannot complete a payment end to end;
+  a standalone simulator service remains outstanding.

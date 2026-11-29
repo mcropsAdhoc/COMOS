@@ -1,0 +1,20 @@
+# The portal. Build context is the mnada/ directory. (Not yet built in this environment: no Docker daemon was available.)
+FROM node:22-slim AS build
+WORKDIR /app
+ARG APP_URL=http://localhost:3001
+ENV APP_URL=$APP_URL
+COPY package.json package-lock.json tsconfig.base.json tsconfig.json ./
+COPY packages/shared/package.json packages/shared/
+COPY apps/web/package.json apps/web/
+RUN npm ci --workspace @mnada/web --workspace @mnada/shared --include-workspace-root
+COPY packages/shared packages/shared
+COPY apps/web apps/web
+RUN npx tsc -b packages/shared && npm run build -w @mnada/web
+
+FROM node:22-slim
+WORKDIR /app
+ENV NODE_ENV=production
+COPY --from=build /app /app
+USER node
+EXPOSE 3001
+CMD ["node", "node_modules/next/dist/bin/next", "start", "apps/web", "-p", "3001"]

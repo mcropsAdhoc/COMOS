@@ -36,9 +36,9 @@ services:
       MNADA_MODE: simulator
       DATABASE_URL: postgres://mnada:mnada_dev_only@postgres:5432/mnada
       FIELD_ENCRYPTION_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
-      OIDC_ISSUER: http://localhost:8081/realms/mnada
+      OIDC_ISSUER: http://localhost:8081
       OIDC_AUDIENCE: mnada-api
-      OIDC_JWKS_URI: http://localhost:8081/realms/mnada/protocol/openid-connect/certs
+      OIDC_JWKS_URI: http://idp:8081/jwks
     depends_on:
       seed: { condition: service_completed_successfully }
 
@@ -50,8 +50,33 @@ services:
       DATABASE_URL: postgres://mnada:mnada_dev_only@postgres:5432/mnada
       # Throwaway development key (32 zero bytes, base64). Never reuse. Production uses a managed key service.
       FIELD_ENCRYPTION_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
-      OIDC_ISSUER: http://localhost:8081/realms/mnada
+      OIDC_ISSUER: http://localhost:8081
       OIDC_AUDIENCE: mnada-api
-      OIDC_JWKS_URI: http://localhost:8081/realms/mnada/protocol/openid-connect/certs
+      OIDC_JWKS_URI: http://idp:8081/jwks
     depends_on:
       seed: { condition: service_completed_successfully }
+
+  # The development identity provider: ANY user id signs in. Simulator mode only; it refuses to start otherwise (R8).
+  idp:
+    build: .
+    command: ["node", "apps/api/dist/dev-idp-main.js"]
+    ports: ["8081:8081"]
+    environment:
+      MNADA_MODE: simulator
+      DEV_IDP_PORT: "8081"
+      OIDC_ISSUER: http://localhost:8081
+      OIDC_AUDIENCE: mnada-api
+      OIDC_CLIENT_ID: mnada-web
+      OIDC_REDIRECT_URIS: http://localhost:3001/auth/callback
+
+  web:
+    build: { context: ., dockerfile: Dockerfile.web, args: { APP_URL: "http://localhost:3001" } }
+    ports: ["3001:3001"]
+    environment:
+      APP_URL: http://localhost:3001
+      API_URL: http://api:3000
+      OIDC_ISSUER_PUBLIC: http://localhost:8081
+      OIDC_ISSUER_INTERNAL: http://idp:8081
+      OIDC_CLIENT_ID: mnada-web
+      MNADA_MODE: simulator
+    depends_on: [api, idp]
