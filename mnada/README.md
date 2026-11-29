@@ -2,7 +2,7 @@
 
 Instant B2B cross-border settlement orchestration for East Africa. Working name; internal code name only.
 
-**Status: Milestone 1 (ledger, payment state machine, idempotency, outbox). Simulators only (R8). Not a bank, wallet or licensed provider (R7).**
+**Status: Milestone 2 (organisations, verification, policy engine, maker-checker, tenant isolation). Simulators only (R8). Not a bank, wallet or licensed provider (R7).**
 No partner, licence or regulator approval is in place, and no part of this code may handle real money.
 
 Read `docs/BUILD_PLAN.md` first, then `CLAUDE.md`.
@@ -46,7 +46,25 @@ npm run check         # lint + typecheck + tests (what CI runs)
 | Idempotent commands: replay returns the stored result and creates nothing | `apps/api/src/idempotency.ts` |
 | Transactional outbox, SKIP LOCKED claims, backoff, dead letter, crash recovery | `apps/api/src/outbox.ts` |
 
+## What M2 adds
+
+| Piece | Where |
+|---|---|
+| Corridor policy engine: pure, default-deny, every stablecoin condition required (R2, R3) | `packages/policy` |
+| Organisations, KYB state machine, roles, limits; R5 enforced by triggers | `0003_organisations_policy.sql`, `organisations.ts` |
+| Maker-checker: the maker can never approve; approver limits; unset limit = no authority | `payments.ts`, `payment_guard` |
+| Screening simulator; timeout = `unknown` = blocked; AI can only flag, never clear | `packages/simulators`, `screening.ts` |
+| Two-person regulator approvals (enter + confirm by different administrators) | `approvals.ts`, `approval` table |
+| Beneficiaries with AES-256-GCM encrypted account details | `beneficiaries.ts`, `crypto.ts` |
+| Tenant isolation in the database (row-level security) with cross-tenant tests | `0003`, `db.ts` (`Scope`) |
+| `/v1` routes with Zod validation, idempotency keys, one error format, generated OpenAPI | `routes.ts`, `errors.ts` |
+| Dev seed: simulated partners, corridors (only UG<->KE enabled), stablecoin blocked everywhere | `db/seeds/0001_dev.sql` |
+
 ## Demo script
+
+M2 demo: `npx vitest run apps/api/src/m2.db.test.ts --reporter=verbose` walks R5, maker-checker, the stablecoin chain (every blocked step, then the
+fully-configured positive case and revocation), screening rules, encryption and cross-tenant tests.
+`curl localhost:3000/v1/openapi.json` shows the generated API document.
 
 M1 demo (needs Postgres and `TEST_DATABASE_URL`): `npx vitest run apps/api/src/ledger.db.test.ts apps/api/src/payments.db.test.ts --reporter=verbose`
 shows the invariant property test, the illegal-transition tests and the replay tests.

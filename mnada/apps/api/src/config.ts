@@ -11,6 +11,8 @@ const schema = z.object({
   OIDC_ISSUER: z.string().url(),
   OIDC_AUDIENCE: z.string().min(1),
   OIDC_JWKS_URI: z.string().url(),
+  /** Dev-only local key (base64, 32 bytes). Production uses a managed key service (plan §9). */
+  FIELD_ENCRYPTION_KEY: z.string().min(1).optional(),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 });
 

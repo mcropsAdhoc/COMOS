@@ -8,24 +8,31 @@ import { withTransaction } from './db.js';
 import { IdempotencyConflictError } from './idempotency.js';
 import { createAccount, createPool, postJournal, reserve, releaseReservation } from './ledger.js';
 import { ack, claim, MAX_ATTEMPTS, nack, processBatch } from './outbox.js';
-import { createPayment, getPayment, transitionPayment, VersionConflictError, type PaymentView } from './payments.js';
+import { approvePayment, createPayment, getPayment, transitionPayment, VersionConflictError, type PaymentView } from './payments.js';
 import { createTestDb, TEST_DB_URL } from './test-db.js';
+import { makeWorld, seedOnce, type World } from './test-fixtures.js';
 
 const actor = { id: 'u1', role: 'mnada_operations' };
 let n = 0;
 const key = (p = 'k') => `${p}-${++n}-${process.pid}`;
 
 describe.skipIf(!TEST_DB_URL)('payments, idempotency and outbox (database)', () => {
-  let db: pg.Pool; let drop: () => Promise<void>;
-  beforeAll(async () => { ({ pool: db, drop } = await createTestDb()); });
+  let db: pg.Pool; let drop: () => Promise<void>; let w: World;
+  beforeAll(async () => { ({ pool: db, drop } = await createTestDb()); await seedOnce(db); w = await makeWorld(db); });
   afterAll(async () => { await drop(); });
 
   const count = async (table: string, where = 'true') => Number((await db.query(`SELECT count(*) AS c FROM ${table} WHERE ${where}`)).rows[0].c);
-  const newPayment = async (amount = 1000n): Promise<PaymentView> =>
-    (await createPayment(db, { organisationRef: 'org-1', amount: money(amount, 'UGX'), idempotencyKey: key('create'), actor })).value;
+  const mkReq = (amount: bigint, idempotencyKey: string) => ({
+    principal: w.maker, organisationId: w.orgId, beneficiaryId: w.beneficiaryId, amount: money(amount, 'UGX'),
+    sourceCountry: 'UG', destinationCountry: 'KE', rail: 'local_netting' as const, idempotencyKey });
+  const newPayment = async (amount = 1000n): Promise<PaymentView> => (await createPayment(db, mkReq(amount, key('create')))).value;
   const go = async (p: PaymentView, ...to: PaymentState[]): Promise<PaymentView> => {
     let cur = p;
-    for (const s of to) cur = (await transitionPayment(db, { paymentId: cur.id, to: s, actor, idempotencyKey: key('t') })).value;
+    for (const s of to) {
+      cur = s === 'APPROVED'
+        ? (await approvePayment(db, w.approver, { paymentId: cur.id, idempotencyKey: key('t') })).value
+        : (await transitionPayment(db, { paymentId: cur.id, to: s, actor, idempotencyKey: key('t') })).value;
+    }
     return cur;
   };
   const withReservation = async (paymentId: string, amount = 500n) => {
@@ -73,7 +80,7 @@ describe.skipIf(!TEST_DB_URL)('payments, idempotency and outbox (database)', () 
     await expect(db.query("UPDATE payment SET state='PAID' WHERE id=$1", [p.id])).rejects.toThrow(/illegal payment transition DRAFT -> PAID/);
     await expect(db.query("UPDATE payment SET amount=1 WHERE id=$1", [p.id])).rejects.toThrow(/immutable/);
     await expect(db.query('DELETE FROM payment WHERE id=$1', [p.id])).rejects.toThrow(/never deleted/);
-    await expect(db.query("INSERT INTO payment (organisation_ref, amount, currency, idempotency_key, state) VALUES ('o',1,'UGX',$1,'PAID')", [key()])).rejects.toThrow(/start in DRAFT/);
+    await expect(db.query("INSERT INTO payment (organisation_id, maker_id, amount, currency, source_country, destination_country, idempotency_key, state) VALUES ($1,'m',1,'UGX','UG','KE',$2,'PAID')", [w.orgId, key()])).rejects.toThrow(/start in DRAFT/);
   });
 
   it('R4: no RESERVED or PAYOUT_INSTRUCTED without an active reservation', async () => {
@@ -138,7 +145,7 @@ describe.skipIf(!TEST_DB_URL)('payments, idempotency and outbox (database)', () 
 
   describe('idempotency: replaying a request creates nothing new', () => {
     it('create replay returns the same payment with no new rows', async () => {
-      const k = key('create'); const req = { organisationRef: 'org-1', amount: money(77n, 'UGX'), idempotencyKey: k, actor };
+      const k = key('create'); const req = mkReq(77n, k);
       const a = await createPayment(db, req);
       const snap = { p: await count('payment'), audit: await count('audit_event'), out: await count('outbox'), idem: await count('idempotency_record') };
       const b = await createPayment(db, req);
@@ -148,8 +155,8 @@ describe.skipIf(!TEST_DB_URL)('payments, idempotency and outbox (database)', () 
     });
     it('the same key with a different body is a conflict', async () => {
       const k = key('create');
-      await createPayment(db, { organisationRef: 'org-1', amount: money(5n, 'UGX'), idempotencyKey: k, actor });
-      await expect(createPayment(db, { organisationRef: 'org-1', amount: money(6n, 'UGX'), idempotencyKey: k, actor })).rejects.toBeInstanceOf(IdempotencyConflictError);
+      await createPayment(db, mkReq(5n, k));
+      await expect(createPayment(db, mkReq(6n, k))).rejects.toBeInstanceOf(IdempotencyConflictError);
     });
     it('transition replay returns the stored result: version, audit and outbox unchanged', async () => {
       const p = await newPayment(); const k = key('t');
@@ -161,7 +168,7 @@ describe.skipIf(!TEST_DB_URL)('payments, idempotency and outbox (database)', () 
       expect({ audit: await count('audit_event'), out: await count('outbox') }).toEqual(snap);
     });
     it('five simultaneous duplicates create exactly one payment', async () => {
-      const req = { organisationRef: 'org-9', amount: money(10n, 'UGX'), idempotencyKey: key('dup'), actor };
+      const req = mkReq(10n, key('dup'));
       const results = await Promise.all(Array.from({ length: 5 }, () => createPayment(db, req)));
       expect(new Set(results.map((r) => r.value.id)).size).toBe(1);
       expect(results.filter((r) => !r.replayed)).toHaveLength(1);

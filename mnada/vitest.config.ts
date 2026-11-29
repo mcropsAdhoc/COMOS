@@ -6,6 +6,9 @@ export default defineConfig({
     alias: {
       '@mnada/shared': fileURLToPath(new URL('./packages/shared/src/index.ts', import.meta.url)),
       '@mnada/domain': fileURLToPath(new URL('./packages/domain/src/index.ts', import.meta.url)),
+      '@mnada/policy': fileURLToPath(new URL('./packages/policy/src/index.ts', import.meta.url)),
+      '@mnada/adapters': fileURLToPath(new URL('./packages/adapters/src/index.ts', import.meta.url)),
+      '@mnada/simulators': fileURLToPath(new URL('./packages/simulators/src/index.ts', import.meta.url)),
       '@mnada/ledger': fileURLToPath(new URL('./packages/ledger/src/index.ts', import.meta.url)),
     },
   },

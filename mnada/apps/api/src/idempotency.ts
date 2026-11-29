@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type pg from 'pg';
-import { type Db, withTransaction } from './db.js';
+import { type Db, type Scope, withTransaction } from './db.js';
 
 export class IdempotencyConflictError extends Error {
   constructor(scope: string, key: string) {
@@ -38,6 +38,7 @@ export async function idempotent<T>(
   key: string,
   request: unknown,
   fn: (tx: pg.PoolClient) => Promise<T>,
+  txScope?: Scope,
 ): Promise<IdempotentResult<T>> {
   if (!key || key.length > 200) throw new Error('an idempotency key of 1-200 characters is required');
   const hash = requestHash(request);
@@ -52,5 +53,5 @@ export async function idempotent<T>(
     const value = await fn(tx);
     await tx.query('UPDATE idempotency_record SET response=$3 WHERE scope=$1 AND key=$2', [scope, key, JSON.stringify(value ?? null)]);
     return { value, replayed: false };
-  });
+  }, txScope);
 }

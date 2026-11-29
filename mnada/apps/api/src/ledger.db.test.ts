@@ -10,13 +10,14 @@ import {
   reserve, reverseJournal, unbalancedJournals,
 } from './ledger.js';
 import { createTestDb, TEST_DB_URL } from './test-db.js';
+import { makeWorld, rawDraftPayment, seedOnce, type World } from './test-fixtures.js';
 
 let n = 0;
 const uid = (p: string) => `${p}-${++n}-${Math.random().toString(36).slice(2, 8)}`;
 
 describe.skipIf(!TEST_DB_URL)('ledger (database)', () => {
-  let pool: pg.Pool; let drop: () => Promise<void>;
-  beforeAll(async () => { ({ pool, drop } = await createTestDb()); });
+  let pool: pg.Pool; let drop: () => Promise<void>; let world: World;
+  beforeAll(async () => { ({ pool, drop } = await createTestDb()); await seedOnce(pool); world = await makeWorld(pool, { verify: false }); });
   afterAll(async () => { await drop(); });
 
   // Ledger writes must run in a transaction: the balance checks are deferred to commit.
@@ -25,8 +26,7 @@ describe.skipIf(!TEST_DB_URL)('ledger (database)', () => {
   const rel = (...a: Parameters<typeof releaseReservation> extends [unknown, ...infer R] ? R : never) => withTransaction(pool, (tx) => releaseReservation(tx, ...a));
   const rev = (...a: Parameters<typeof reverseJournal> extends [unknown, ...infer R] ? R : never) => withTransaction(pool, (tx) => reverseJournal(tx, ...a));
   const acct = (c: CurrencyCode, kind: 'payable' | 'fx_position' = 'payable') => createAccount(pool, uid('acct'), c, kind);
-  const draftPayment = async () =>
-    (await pool.query<{ id: string }>("INSERT INTO payment (organisation_ref, amount, currency, idempotency_key) VALUES ('org', 1, 'UGX', $1) RETURNING id", [uid('k')])).rows[0]!.id;
+  const draftPayment = () => rawDraftPayment(pool, world);
   const fund = async (accountId: string, other: string, amount: bigint, c: CurrencyCode) =>
     pj({ idempotencyKey: uid('fund'), description: 'fund', entries: [{ accountId, currency: c, amount }, { accountId: other, currency: c, amount: -amount }] });
 
@@ -195,7 +195,7 @@ describe.skipIf(!TEST_DB_URL)('ledger (database)', () => {
                   { accountId: accts.UGX[1]!, currency: 'UGX', amount: -o.x }, { accountId: accts.UGX[2]!, currency: 'UGX', amount: o.x },
                   { accountId: accts.KES[2]!, currency: 'KES', amount: -o.y }, { accountId: accts.KES[1]!, currency: 'KES', amount: o.y }] })).id);
               } else if (o.t === 'reserve') {
-                const pay = (await tx.query<{ id: string }>("INSERT INTO payment (organisation_ref, amount, currency, idempotency_key) VALUES ('o', 1, 'UGX', $1) RETURNING id", [uid('k')])).rows[0]!.id;
+                const pay = await rawDraftPayment(pool, world);
                 const r = await reserve(tx, pools[o.pool]!.id, pay, o.amt, new Date(Date.now() + 60_000));
                 reservations.push({ id: r.id, pay, pool: o.pool, amt: o.amt });
               } else if (o.t === 'reverse') {

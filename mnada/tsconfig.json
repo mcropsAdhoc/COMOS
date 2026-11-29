@@ -1,4 +1,26 @@
 {
   "files": [],
-  "references": [{ "path": "packages/shared" }, { "path": "packages/domain" }, { "path": "packages/ledger" }, { "path": "apps/api" }]
+  "references": [
+    {
+      "path": "packages/shared"
+    },
+    {
+      "path": "packages/domain"
+    },
+    {
+      "path": "packages/ledger"
+    },
+    {
+      "path": "packages/policy"
+    },
+    {
+      "path": "apps/api"
+    },
+    {
+      "path": "packages/adapters"
+    },
+    {
+      "path": "packages/simulators"
+    }
+  ]
 }

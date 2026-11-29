@@ -16,6 +16,15 @@
     },
     {
       "path": "../../packages/ledger"
+    },
+    {
+      "path": "../../packages/policy"
+    },
+    {
+      "path": "../../packages/adapters"
+    },
+    {
+      "path": "../../packages/simulators"
     }
   ]
 }

@@ -1,5 +1,8 @@
 import Fastify, { type FastifyInstance } from 'fastify';
-import { AuthError, authenticate, requireRole, type KeyResolver } from './auth.js';
+import { authenticate, requireRole, type KeyResolver } from './auth.js';
+import type { KeyProvider } from './crypto.js';
+import { toApiError } from './errors.js';
+import { registerRoutes } from './routes.js';
 import type { Config } from './config.js';
 import type { Db } from './db.js';
 
@@ -7,6 +10,7 @@ export interface AppDeps {
   config: Pick<Config, 'MNADA_MODE' | 'OIDC_ISSUER' | 'OIDC_AUDIENCE' | 'LOG_LEVEL'>;
   db: Db;
   keys: KeyResolver;
+  fieldKeys: KeyProvider;
 }
 
 export function buildApp(deps: AppDeps): FastifyInstance {
@@ -22,14 +26,10 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   app.addHook('onRequest', authenticate(deps.keys, { issuer: deps.config.OIDC_ISSUER, audience: deps.config.OIDC_AUDIENCE }));
 
   // One error format everywhere: { error: { code, message } }
-  app.setErrorHandler((err: Error, _req, reply) => {
-    if (err instanceof AuthError) {
-      return reply.status(err.status).send({ error: { code: err.status === 401 ? 'unauthenticated' : 'forbidden', message: err.message } });
-    }
-    const code = (err as { statusCode?: unknown }).statusCode;
-    const status = typeof code === 'number' ? code : 500;
-    if (status >= 500) app.log.error({ err }, 'unhandled error');
-    return reply.status(status).send({ error: { code: status >= 500 ? 'internal' : 'bad_request', message: status >= 500 ? 'internal error' : err.message } });
+  app.setErrorHandler((err: unknown, _req, reply) => {
+    const e = toApiError(err);
+    if (e.status >= 500) app.log.error({ err }, 'unhandled error');
+    return reply.status(e.status).send({ error: { code: e.code, message: e.message, ...(e.details ? { details: e.details } : {}) } });
   });
 
   app.get('/healthz', async () => ({ status: 'ok' }));
@@ -49,5 +49,6 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     roles: req.principal!.roles,
   }));
 
+  registerRoutes(app, { db: deps.db, fieldKeys: deps.fieldKeys });
   return app;
 }

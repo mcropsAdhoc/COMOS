@@ -8,10 +8,22 @@ export function createPool(connectionString: string): Db {
   return new pg.Pool({ connectionString, max: 10 });
 }
 
-export async function withTransaction<T>(db: Db, fn: (tx: pg.PoolClient) => Promise<T>): Promise<T> {
+/**
+ * Tenant scope (plan §9): the transaction runs as the restricted `mnada_app` role with row-level security
+ * keyed on the organisation, so a bug in application code still cannot read another tenant's rows.
+ * No scope = the connecting role (migrations, tests, system jobs).
+ */
+export type Scope = { kind: 'tenant'; organisationId: string } | { kind: 'staff' };
+
+export async function withTransaction<T>(db: Db, fn: (tx: pg.PoolClient) => Promise<T>, scope?: Scope): Promise<T> {
   const client = await db.connect();
   try {
     await client.query('BEGIN');
+    if (scope) {
+      await client.query('SET LOCAL ROLE mnada_app');
+      await client.query("SELECT set_config('app.scope', $1, true), set_config('app.org_id', $2, true)",
+        [scope.kind, scope.kind === 'tenant' ? scope.organisationId : '']);
+    }
     const result = await fn(client);
     await client.query('COMMIT');
     return result;

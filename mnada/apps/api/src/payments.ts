@@ -1,16 +1,26 @@
 import { assertTransition, isPaymentState, type PaymentState } from '@mnada/domain';
+import { evaluate, type PolicyDecision, type Rail } from '@mnada/policy';
 import { type CurrencyCode, type Money, money, toJson, type MoneyJson } from '@mnada/shared';
 import type pg from 'pg';
 import { appendAudit } from './audit.js';
-import { type Db } from './db.js';
+import { AuthError, type Principal } from './auth.js';
+import { requireOrgAccess, requireRole, scopeFor } from './authz.js';
+import { type Db, type Scope, withTransaction } from './db.js';
 import { idempotent, type IdempotentResult } from './idempotency.js';
 import { enqueue } from './outbox.js';
+import { loadSnapshot } from './policy-store.js';
 
 export interface Actor { id: string; role: string }
 
 export interface PaymentView {
   id: string;
-  organisationRef: string;
+  organisationId: string;
+  beneficiaryId: string | null;
+  makerId: string;
+  approverId: string | null;
+  sourceCountry: string;
+  destinationCountry: string;
+  rail: Rail;
   amount: MoneyJson;
   state: PaymentState;
   heldFrom: PaymentState | null;
@@ -26,32 +36,106 @@ export class VersionConflictError extends Error {
     this.name = 'VersionConflictError';
   }
 }
+export class PolicyDeniedError extends Error {
+  constructor(public readonly decision: PolicyDecision) {
+    super(`policy denied: ${decision.reasons.join('; ')}`);
+    this.name = 'PolicyDeniedError';
+  }
+}
+export class MakerCheckerError extends Error {
+  constructor(message: string) { super(message); this.name = 'MakerCheckerError'; }
+}
+export class LimitExceededError extends Error {
+  constructor(message: string) { super(message); this.name = 'LimitExceededError'; }
+}
 
-type Row = { id: string; organisation_ref: string; amount: string; currency: CurrencyCode; state: string; held_from: string | null; version: number };
+const COLS = 'id, organisation_id, beneficiary_id, maker_id, approver_id, source_country, destination_country, rail, amount, currency, state, held_from, version';
+type Row = {
+  id: string; organisation_id: string; beneficiary_id: string | null; maker_id: string; approver_id: string | null;
+  source_country: string; destination_country: string; rail: Rail; amount: string; currency: CurrencyCode;
+  state: string; held_from: string | null; version: number;
+};
 const view = (r: Row): PaymentView => {
   if (!isPaymentState(r.state)) throw new Error(`corrupt state ${r.state}`);
   return {
-    id: r.id, organisationRef: r.organisation_ref, amount: toJson(money(BigInt(r.amount), r.currency)), state: r.state,
+    id: r.id, organisationId: r.organisation_id, beneficiaryId: r.beneficiary_id, makerId: r.maker_id, approverId: r.approver_id,
+    sourceCountry: r.source_country.trim(), destinationCountry: r.destination_country.trim(), rail: r.rail,
+    amount: toJson(money(BigInt(r.amount), r.currency)), state: r.state,
     heldFrom: r.held_from && isPaymentState(r.held_from) ? r.held_from : null, version: r.version,
   };
 };
 
-export interface CreatePaymentRequest { organisationRef: string; amount: Money; idempotencyKey: string; actor: Actor }
+/** Policy gate: evaluated on a fresh snapshot at quote time and again immediately before any external instruction. */
+interface Route { organisationId: string; sourceCountry: string; destinationCountry: string; rail: Rail; amount: Money }
+async function policyGate(tx: pg.PoolClient, p: Route, at: Date): Promise<PolicyDecision> {
+  const org = await tx.query<{ risk_tier: string }>('SELECT risk_tier FROM organisation WHERE id = $1', [p.organisationId]);
+  const decision = evaluate({
+    sourceCountry: p.sourceCountry, destinationCountry: p.destinationCountry, rail: p.rail,
+    amount: p.amount, organisationRiskTier: org.rows[0]?.risk_tier ?? 'unknown', at,
+  }, await loadSnapshot(tx));
+  if (!decision.allowed) throw new PolicyDeniedError(decision);
+  return decision;
+}
 
-/** Creates a DRAFT payment. Replaying the same key returns the same payment and creates nothing new. */
+/** Denials are audited on their own connection, because the denied transaction rolls back. */
+async function auditDenial(db: Db, actor: Actor, entityId: string, stage: string, err: PolicyDeniedError): Promise<void> {
+  await withTransaction(db, (tx) => appendAudit(tx, {
+    actorId: actor.id, actorRole: actor.role, action: 'policy.denied', entityType: 'payment', entityId,
+    payload: { stage, reasons: err.decision.reasons, policyVersion: err.decision.policyVersion },
+  })).catch(() => undefined);
+}
+
+async function memberLimit(tx: pg.PoolClient, userId: string, organisationId: string, role: 'business_maker' | 'business_approver'): Promise<{ amount: bigint; currency: string } | null> {
+  const r = await tx.query<{ payment_limit: string | null; limit_currency: string | null }>(
+    'SELECT payment_limit, limit_currency FROM membership WHERE user_id=$1 AND organisation_id=$2 AND role=$3', [userId, organisationId, role]);
+  if (!r.rows[0]) throw new AuthError(403, `no ${role} membership in this organisation`);
+  return r.rows[0].payment_limit === null ? null : { amount: BigInt(r.rows[0].payment_limit), currency: r.rows[0].limit_currency!.trim() };
+}
+
+/** No limit recorded means no authority: a limit must be set explicitly, in the payment's currency. */
+function withinLimit(limit: { amount: bigint; currency: string } | null, amount: Money, what: string): void {
+  if (!limit) throw new LimitExceededError(`no ${what} limit is set for this user`);
+  if (limit.currency !== amount.currency) throw new LimitExceededError(`${what} limit is in ${limit.currency}, payment is in ${amount.currency}`);
+  if (amount.amount > limit.amount) throw new LimitExceededError(`amount exceeds the ${what} limit`);
+}
+
+export interface CreatePaymentRequest {
+  principal: Principal;
+  organisationId: string;
+  beneficiaryId: string;
+  amount: Money;
+  sourceCountry: string;
+  destinationCountry: string;
+  rail: Rail;
+  idempotencyKey: string;
+  now?: Date;
+}
+
+/** A maker creates a DRAFT. Replaying the same key returns the same payment and creates nothing new. */
 export async function createPayment(db: Db, req: CreatePaymentRequest): Promise<IdempotentResult<PaymentView>> {
-  return idempotent(db, `payment.create:${req.organisationRef}`, req.idempotencyKey,
-    { organisationRef: req.organisationRef, amount: toJson(req.amount) },
-    async (tx) => {
-      const r = await tx.query<Row>(
-        `INSERT INTO payment (organisation_ref, amount, currency, idempotency_key) VALUES ($1,$2,$3,$4)
-         RETURNING id, organisation_ref, amount, currency, state, held_from, version`,
-        [req.organisationRef, req.amount.amount.toString(), req.amount.currency, req.idempotencyKey]);
-      const p = view(r.rows[0]!);
-      await appendAudit(tx, { actorId: req.actor.id, actorRole: req.actor.role, action: 'payment.created', entityType: 'payment', entityId: p.id, payload: { state: p.state, amount: p.amount } });
-      await enqueue(tx, 'payment.state_changed', { paymentId: p.id, from: null, to: p.state, version: p.version }, `payment:${p.id}:v${p.version}`);
-      return p;
-    });
+  requireRole(req.principal, 'business_maker');
+  requireOrgAccess(req.principal, req.organisationId);
+  const actor = { id: req.principal.userId, role: 'business_maker' };
+  try {
+    return await idempotent(db, `payment.create:${req.organisationId}`, req.idempotencyKey,
+      { b: req.beneficiaryId, a: toJson(req.amount), s: req.sourceCountry, d: req.destinationCountry, r: req.rail, u: actor.id },
+      async (tx) => {
+        withinLimit(await memberLimit(tx, actor.id, req.organisationId, 'business_maker'), req.amount, 'maker');
+        // R2/R3: checked before anything is written, so the caller gets the reasons rather than a bare constraint error.
+        const decision = await policyGate(tx, req, req.now ?? new Date());
+        const r = await tx.query<Row>(
+          `INSERT INTO payment (organisation_id, beneficiary_id, maker_id, amount, currency, source_country, destination_country, rail, idempotency_key)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING ${COLS}`,
+          [req.organisationId, req.beneficiaryId, actor.id, req.amount.amount.toString(), req.amount.currency, req.sourceCountry, req.destinationCountry, req.rail, req.idempotencyKey]);
+        const p = view(r.rows[0]!);
+        await appendAudit(tx, { actorId: actor.id, actorRole: actor.role, action: 'payment.created', entityType: 'payment', entityId: p.id, payload: { state: p.state, amount: p.amount, rail: p.rail, policyVersion: decision.policyVersion } });
+        await enqueue(tx, 'payment.state_changed', { paymentId: p.id, from: null, to: p.state, version: p.version }, `payment:${p.id}:v${p.version}`);
+        return p;
+      }, scopeFor(req.principal));
+  } catch (err) {
+    if (err instanceof PolicyDeniedError) await auditDenial(db, actor, req.organisationId, 'create', err);
+    throw err;
+  }
 }
 
 export interface TransitionRequest {
@@ -62,38 +146,94 @@ export interface TransitionRequest {
   /** Optimistic concurrency: fail if the payment has moved on since the caller read it. */
   expectedVersion?: number;
   reason?: string;
+  now?: Date;
+  /** Set only by approvePayment. */
+  approverId?: string;
 }
 
 /**
- * The only way a payment changes state. Under a row lock it checks the machine, updates the row
- * (the database trigger re-checks), writes an audit event, and enqueues an outbox message, atomically.
+ * The only way a payment changes state. Under a row lock it checks the machine, runs the policy gate where
+ * required, updates the row (database triggers re-check R2, R4, R5 and maker-checker), writes an audit event
+ * and enqueues an outbox message, atomically. This is the system-level entry point; people go through
+ * transitionPaymentAs, which adds role checks.
  */
-export async function transitionPayment(db: Db, req: TransitionRequest): Promise<IdempotentResult<PaymentView>> {
-  return idempotent(db, `payment.transition:${req.paymentId}`, req.idempotencyKey,
-    { to: req.to, expectedVersion: req.expectedVersion, reason: req.reason },
-    (tx) => applyTransition(tx, req));
+export async function transitionPayment(db: Db, req: TransitionRequest, scope?: Scope): Promise<IdempotentResult<PaymentView>> {
+  try {
+    return await idempotent(db, `payment.transition:${req.paymentId}`, req.idempotencyKey,
+      { to: req.to, expectedVersion: req.expectedVersion, reason: req.reason, approver: req.approverId },
+      (tx) => applyTransition(tx, req), scope);
+  } catch (err) {
+    if (err instanceof PolicyDeniedError) await auditDenial(db, req.actor, req.paymentId, `transition:${req.to}`, err);
+    throw err;
+  }
 }
 
+const GATED: readonly PaymentState[] = ['QUOTED', 'PAYOUT_INSTRUCTED'];
+
 async function applyTransition(tx: pg.PoolClient, req: TransitionRequest): Promise<PaymentView> {
-  const cur = await tx.query<Row>('SELECT id, organisation_ref, amount, currency, state, held_from, version FROM payment WHERE id=$1 FOR UPDATE', [req.paymentId]);
+  const cur = await tx.query<Row>(`SELECT ${COLS} FROM payment WHERE id=$1 FOR UPDATE`, [req.paymentId]);
   const row = cur.rows[0];
   if (!row) throw new PaymentNotFoundError(req.paymentId);
   const before = view(row);
   if (req.expectedVersion !== undefined && req.expectedVersion !== before.version) throw new VersionConflictError(before.id, req.expectedVersion, before.version);
   assertTransition(before.state, req.to, { heldFrom: before.heldFrom });
+  let policyVersion: string | null = null;
+  if (GATED.includes(req.to)) {
+    policyVersion = (await policyGate(tx, { ...before, amount: money(BigInt(before.amount.amount), before.amount.currency) }, req.now ?? new Date())).policyVersion;
+  }
   const upd = await tx.query<Row>(
-    'UPDATE payment SET state=$2 WHERE id=$1 RETURNING id, organisation_ref, amount, currency, state, held_from, version', [req.paymentId, req.to]);
+    `UPDATE payment SET state=$2, approver_id = COALESCE($3, approver_id) WHERE id=$1 RETURNING ${COLS}`,
+    [req.paymentId, req.to, req.approverId ?? null]);
   const after = view(upd.rows[0]!);
   await appendAudit(tx, {
     actorId: req.actor.id, actorRole: req.actor.role, action: 'payment.transition', entityType: 'payment', entityId: after.id,
-    payload: { from: before.state, to: after.state, version: after.version, reason: req.reason ?? null },
+    payload: { from: before.state, to: after.state, version: after.version, reason: req.reason ?? null, policyVersion },
   });
   await enqueue(tx, 'payment.state_changed', { paymentId: after.id, from: before.state, to: after.state, version: after.version }, `payment:${after.id}:v${after.version}`);
   return after;
 }
 
+/** Which roles may request each move. Business users never drive the money-movement states. */
+export function rolesAllowedFor(from: PaymentState, to: PaymentState): Array<Principal['roles'][number]> {
+  if (to === 'SUBMITTED' && from === 'DRAFT') return ['business_maker'];
+  if (to === 'APPROVED') return []; // only via approvePayment
+  if (to === 'REJECTED') return from === 'ON_HOLD' ? ['compliance_officer'] : ['business_approver', 'compliance_officer'];
+  if (to === 'ON_HOLD' || from === 'ON_HOLD') return ['compliance_officer'];
+  return ['mnada_operations', 'partner_operator'];
+}
+
+export async function transitionPaymentAs(db: Db, principal: Principal, req: Omit<TransitionRequest, 'actor' | 'approverId'>): Promise<IdempotentResult<PaymentView>> {
+  const scope = scopeFor(principal);
+  const current = await getPaymentAs(db, principal, req.paymentId);
+  const allowed = rolesAllowedFor(current.state, req.to);
+  const role = principal.roles.find((r) => allowed.includes(r));
+  if (!role) throw new AuthError(403, `no role of yours may move a payment ${current.state} -> ${req.to}`);
+  if (role === 'business_maker' && current.makerId !== principal.userId) throw new AuthError(403, 'only the maker may submit this payment');
+  return transitionPayment(db, { ...req, actor: { id: principal.userId, role } }, scope);
+}
+
+/** Maker-checker: a second, authorised person approves, within their own limit. The maker can never approve their own payment. */
+export async function approvePayment(db: Db, principal: Principal, req: { paymentId: string; idempotencyKey: string; now?: Date }): Promise<IdempotentResult<PaymentView>> {
+  requireRole(principal, 'business_approver');
+  const scope = scopeFor(principal);
+  const actor = { id: principal.userId, role: 'business_approver' };
+  return idempotent(db, `payment.approve:${req.paymentId}`, req.idempotencyKey, { approver: actor.id }, async (tx) => {
+    const cur = await tx.query<Row>(`SELECT ${COLS} FROM payment WHERE id=$1`, [req.paymentId]);
+    if (!cur.rows[0]) throw new PaymentNotFoundError(req.paymentId); // also what another tenant's payment looks like
+    const p = view(cur.rows[0]);
+    if (p.makerId === actor.id) throw new MakerCheckerError('the maker cannot approve their own payment');
+    withinLimit(await memberLimit(tx, actor.id, p.organisationId, 'business_approver'), money(BigInt(p.amount.amount), p.amount.currency), 'approver');
+    return applyTransition(tx, { paymentId: p.id, to: 'APPROVED', actor, idempotencyKey: req.idempotencyKey, approverId: actor.id, ...(req.now ? { now: req.now } : {}) });
+  }, scope);
+}
+
 export async function getPayment(db: Pick<Db, 'query'>, id: string): Promise<PaymentView> {
-  const r = await db.query<Row>('SELECT id, organisation_ref, amount, currency, state, held_from, version FROM payment WHERE id=$1', [id]);
+  const r = await db.query<Row>(`SELECT ${COLS} FROM payment WHERE id=$1`, [id]);
   if (!r.rows[0]) throw new PaymentNotFoundError(id);
   return view(r.rows[0]);
+}
+
+/** Tenant-scoped read: another organisation's payment is indistinguishable from one that does not exist. */
+export async function getPaymentAs(db: Db, principal: Principal, id: string): Promise<PaymentView> {
+  return withTransaction(db, (tx) => getPayment(tx, id), scopeFor(principal));
 }

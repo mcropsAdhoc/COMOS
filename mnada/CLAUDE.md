@@ -22,6 +22,7 @@ Run from the `mnada/` directory.
 - `npm install` — install workspace dependencies
 - `npm run up` — start Postgres and the API with Docker Compose (API on :3000)
 - `npm run db:migrate` — apply SQL migrations in `db/migrations` (needs DATABASE_URL)
+- `npm run db:seed` — dev/simulator seed: simulated partners, corridors (only UG<->KE enabled). Refuses non-simulator mode
 - `npm run lint` — ESLint (includes the no-float-money rules)
 - `npm run typecheck` — `tsc -b` across all packages
 - `npm run worker -w @mnada/api` — run the outbox worker (needs DATABASE_URL + auth env)
@@ -33,6 +34,12 @@ Run from the `mnada/` directory.
 - In `apps/api/src`: `ledger.ts` (journals, pools, reservations), `payments.ts` (the only way a payment changes state),
   `idempotency.ts`, `outbox.ts`. Ledger writes MUST run inside a transaction (balance checks are deferred to commit).
 - The database re-enforces the invariants (balanced journals, append-only, pool floor, legal transitions, R4) as a backstop.
+- `packages/policy` is the pure corridor policy engine (default-deny). `apps/api/src/policy-store.ts` loads a FRESH snapshot;
+  `payments.ts` runs it at create/quote and again before PAYOUT_INSTRUCTED. Never cache a snapshot across those points.
+- Maker-checker, R5 (verified + screened), R2 (stablecoin) and R4 are re-enforced by triggers in `0003_organisations_policy.sql`.
+- Business-facing code runs under `withTransaction(db, fn, scopeFor(principal))`: role `mnada_app` + row-level security. New
+  tenant-owned tables need RLS policies and a GRANT in the migration that creates them.
+- Screening: provider error/timeout = `unknown` = not clear. AI risk can only add `review`. Manual clearance names the human.
 - `packages/shared` holds `Money`, the currency table and redaction helpers.
 - `apps/api` holds config, auth skeleton, audit log, migration runner and the Fastify app.
 - `MNADA_MODE` may only be `simulator` or `testnet` (R8). The API refuses to start otherwise.
