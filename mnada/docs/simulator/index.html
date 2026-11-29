@@ -1,0 +1,337 @@
+<title>Mnada Transfer Simulator</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: a working desk. Left, the transfers being sent and their step-by-step lifecycle; right, what netting does to them and what the books look like. */
+:root {
+  --bg: #f3f6f7; --panel: #ffffff; --panel2: #eaf0f1; --ink: #14262b; --muted: #587076; --line: #d3dee0;
+  --accent: #0b6e66; --accent-ink: #ffffff; --accent-soft: #d6efec;
+  --good: #1a7f4b; --good-soft: #dcf2e5; --warn: #9a6200; --warn-soft: #fbecc8; --bad: #b3261e; --bad-soft: #fadcd9; --info-soft: #e1ebf7; --info: #285a9b;
+  --font: 'Manrope', system-ui, -apple-system, 'Segoe UI', sans-serif; --mono: 'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #0d1a1d; --panel: #14272b; --panel2: #1b3135; --ink: #e4f0f1; --muted: #93aeb2; --line: #284247;
+  --accent: #3cc7b9; --accent-ink: #06201d; --accent-soft: #17403c;
+  --good: #52d08b; --good-soft: #14392a; --warn: #e5b04a; --warn-soft: #3d2f10; --bad: #ff8a80; --bad-soft: #451d1a; --info-soft: #1b2e4a; --info: #86b4f0; color-scheme: dark; } }
+:root[data-theme="dark"] {
+  --bg: #0d1a1d; --panel: #14272b; --panel2: #1b3135; --ink: #e4f0f1; --muted: #93aeb2; --line: #284247;
+  --accent: #3cc7b9; --accent-ink: #06201d; --accent-soft: #17403c;
+  --good: #52d08b; --good-soft: #14392a; --warn: #e5b04a; --warn-soft: #3d2f10; --bad: #ff8a80; --bad-soft: #451d1a; --info-soft: #1b2e4a; --info: #86b4f0; color-scheme: dark; }
+* { box-sizing: border-box; }
+body { background: var(--bg); color: var(--ink); font: 15px/1.5 var(--font); padding-block: 20px 48px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+.wrap { max-width: 1240px; margin: 0 auto; }
+h1 { font-size: 1.55rem; line-height: 1.2; margin: 0; letter-spacing: -.01em; text-wrap: balance; }
+h2 { font-size: 1.05rem; margin: 0 0 .6rem; letter-spacing: -.005em; }
+h3 { font-size: .8rem; margin: 0 0 .4rem; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); font-weight: 600; }
+p { margin: .3rem 0; }
+.muted { color: var(--muted); } .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.banner { display: flex; gap: .6rem 1rem; flex-wrap: wrap; align-items: baseline; justify-content: space-between; margin-bottom: 14px; }
+.sim { background: var(--warn-soft); color: var(--warn); border: 1px solid var(--warn); border-radius: 6px; padding: .35rem .7rem; font-size: .85rem; font-weight: 600; }
+.cols { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+@media (max-width: 920px) { .cols { grid-template-columns: minmax(0, 1fr); } }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; margin-bottom: 16px; min-width: 0; }
+form.new { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; align-items: end; }
+label { display: grid; gap: 4px; font-size: .8rem; color: var(--muted); font-weight: 600; min-width: 0; }
+input, select { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: .5rem .6rem; min-width: 0; width: 100%; }
+input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button { font: inherit; font-weight: 600; cursor: pointer; border-radius: 6px; padding: .5rem .9rem; border: 1px solid var(--accent); background: var(--accent); color: var(--accent-ink); }
+button.sec { background: transparent; color: var(--accent); }
+button.danger { background: transparent; color: var(--bad); border-color: var(--bad); }
+button:disabled { opacity: .45; cursor: not-allowed; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.opt { display: flex; align-items: center; gap: .45rem; font-size: .85rem; color: var(--muted); font-weight: 500; }
+.opt input { width: auto; }
+.t { border: 1px solid var(--line); border-radius: 8px; padding: 14px; margin-top: 12px; background: var(--panel); }
+.t-head { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: baseline; justify-content: space-between; }
+.t-head strong { font-family: var(--mono); font-size: .9rem; }
+.pill { display: inline-block; border-radius: 999px; padding: .1rem .6rem; font-size: .75rem; font-weight: 700; background: var(--info-soft); color: var(--info); }
+.pill.good { background: var(--good-soft); color: var(--good); } .pill.warn { background: var(--warn-soft); color: var(--warn); } .pill.bad { background: var(--bad-soft); color: var(--bad); }
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 6px 14px; margin: 10px 0; font-size: .85rem; }
+.facts div { min-width: 0; } .facts span { display: block; color: var(--muted); font-size: .72rem; text-transform: uppercase; letter-spacing: .06em; font-weight: 600; }
+.facts b { font-family: var(--mono); font-weight: 500; overflow-wrap: anywhere; }
+ol.steps { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 0; }
+ol.steps li { display: grid; grid-template-columns: 14px minmax(0, 1fr); gap: 10px; padding-bottom: 10px; position: relative; }
+ol.steps li::before { content: ''; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); margin-top: 6px; z-index: 1; }
+ol.steps li::after { content: ''; position: absolute; left: 4px; top: 16px; bottom: 0; width: 2px; background: var(--line); }
+ol.steps li:last-child::after { display: none; }
+ol.steps li.good::before { background: var(--good); } ol.steps li.warn::before { background: var(--warn); } ol.steps li.bad::before { background: var(--bad); }
+ol.steps b { font-size: .82rem; font-family: var(--mono); font-weight: 500; letter-spacing: .01em; } ol.steps span { display: block; color: var(--muted); font-size: .85rem; }
+.ask { background: var(--warn-soft); border: 1px solid var(--warn); border-radius: 6px; padding: 10px; margin-top: 6px; }
+.ask p { color: var(--warn); font-weight: 600; font-size: .85rem; }
+.bars { display: grid; gap: 10px; margin: 10px 0; }
+.bar { display: grid; gap: 3px; font-size: .8rem; } .bar .track { background: var(--panel2); border-radius: 4px; height: 18px; display: flex; overflow: hidden; }
+.bar .off { background: var(--accent); } .bar .res { background: var(--warn); }
+.legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: .78rem; color: var(--muted); } .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; }
+.scroll { overflow-x: auto; } table { border-collapse: collapse; width: 100%; font-size: .85rem; } th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+th { color: var(--muted); font-size: .72rem; text-transform: uppercase; letter-spacing: .06em; } td.n, th.n { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.route td:first-child { font-weight: 600; } .route tr.pick td { background: var(--accent-soft); }
+.chk { padding: 8px 10px; border-radius: 6px; font-size: .85rem; margin-top: 8px; } .chk.ok { background: var(--good-soft); color: var(--good); } .chk.no { background: var(--bad-soft); color: var(--bad); }
+details { margin-top: 8px; } summary { cursor: pointer; font-weight: 600; font-size: .85rem; color: var(--accent); }
+.j { font-family: var(--mono); font-size: .76rem; margin: 6px 0 0; padding: 8px; background: var(--panel2); border-radius: 6px; overflow-x: auto; white-space: pre; }
+footer { margin-top: 18px; font-size: .8rem; color: var(--muted); max-width: 80ch; }
+@media (prefers-reduced-motion: no-preference) { .t { animation: in .25s ease-out; } @keyframes in { from { opacity: .4; transform: translateY(4px); } } }
+</style>
+
+<div class="wrap">
+  <div class="banner">
+    <div><h1>Mnada Transfer Simulator</h1><p class="muted">Send mock cross-border payments between Uganda and Kenya, watch each step, then net them and see only the difference cross the border.</p></div>
+    <div class="sim">Simulation: mock money and sample rates. Nothing leaves this page.</div>
+  </div>
+
+  <div class="cols">
+    <div>
+      <section class="panel">
+        <h2>Send a mock transfer</h2>
+        <form class="new" id="newForm">
+          <label for="dir">Direction<select id="dir"><option value="ugke">Uganda → Kenya</option><option value="keug">Kenya → Uganda</option></select></label>
+          <label for="amt">Amount, sender's currency<input id="amt" inputmode="decimal" value="10,000,000" autocomplete="off"></label>
+          <label for="scn">What happens<select id="scn">
+            <option value="normal">Everything works</option>
+            <option value="hit">Screening finds a match</option>
+            <option value="short">Buyer pays the wrong amount</option>
+            <option value="liq">Destination liquidity runs short</option>
+            <option value="unk_paid">Partner times out, but had paid</option>
+            <option value="unk_none">Partner times out, never received it</option>
+          </select></label>
+          <button type="submit">Send transfer</button>
+        </form>
+        <div class="row" style="margin-top:10px">
+          <button type="button" class="sec" id="example">Run an example day (5 transfers)</button>
+          <label class="opt" for="manual"><input type="checkbox" id="manual"> Advance one step at a time</label>
+          <button type="button" class="sec" id="reset">Start over</button>
+        </div>
+        <p class="muted" id="formMsg" role="status"></p>
+      </section>
+      <div id="transfers"></div>
+    </div>
+
+    <div>
+      <section class="panel" id="nettingPanel">
+        <h2>Netting: only the difference crosses the border</h2>
+        <div id="netting"></div>
+      </section>
+      <section class="panel">
+        <h2>Partner positions and books</h2>
+        <div id="books"></div>
+      </section>
+    </div>
+  </div>
+  <footer>Rates here are samples that are exact reciprocals (1 UGX = 0.04 KES, 1 KES = 25 UGX). Real partners convert at their own rates, and any difference is tracked in a separate FX difference account. The fee is 0.35%, rounded up; the recipient's amount is rounded down. Amounts are whole minor units with no floating point, the same rules as the real engine. Mnada coordinates; the partners hold the money, and this page shows their positions as Mnada's books would record them. Stablecoin, PAPSS and the auction are off by default in the real system, and the route table shows why.</footer>
+</div>
+
+<script>
+// <pure>
+const CCY = { UGX: { d: 0 }, KES: { d: 2 } };
+const RATE = { 'UGX>KES': '0.04', 'KES>UGX': '25' };
+const FEE_BPS = 35n;
+const p10 = (n) => 10n ** BigInt(n);
+const ratio = (r) => { const [w, f = ''] = r.split('.'); return { num: BigInt(w + f), den: 10n ** BigInt(f.length) }; };
+/** whole currency text such as "10,000,000" or "450,000.50" into minor units; null if it is not a valid amount */
+function parseMajor(text, ccy) {
+  const s = String(text).replace(/[,\s]/g, ''); if (!/^\d{1,15}(\.\d+)?$/.test(s)) return null;
+  const [w, f = ''] = s.split('.'); if (f.length > CCY[ccy].d) return null;
+  return BigInt(w) * p10(CCY[ccy].d) + (f ? BigInt(f.padEnd(CCY[ccy].d, '0')) : 0n);
+}
+function fmt(minor, ccy, sign) {
+  const neg = minor < 0n; const a = neg ? -minor : minor; const d = CCY[ccy].d; const w = (a / p10(d)).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  const f = d ? '.' + (a % p10(d)).toString().padStart(d, '0') : ''; return (neg ? '-' : sign && a > 0n ? '+' : '') + w + f;
+}
+const feeOf = (amt) => (amt * FEE_BPS + 9999n) / 10000n;                         // rounded UP
+function convert(minor, from, to) { const { num, den } = ratio(RATE[from + '>' + to]); return (minor * num * p10(CCY[to].d)) / (den * p10(CCY[from].d)); }   // rounded DOWN
+function estimateDebit(credit, debtor, creditor) { const { num, den } = ratio(RATE[debtor + '>' + creditor]); const n = num * p10(CCY[creditor].d); const dd = den * p10(CCY[debtor].d); return (credit * dd + n - 1n) / n; }   // rounded UP
+/** What opposite payments cancel: both directions in KES; the smaller is offset, the rest must cross the border. */
+function netTransfers(list) {
+  const a = list.filter((t) => t.dir === 'keug').reduce((s, t) => s + t.net, 0n);        // KE to UG, in KES
+  const b = list.filter((t) => t.dir === 'ugke').reduce((s, t) => s + t.dest, 0n);       // UG to KE, in KES
+  const offset = a < b ? a : b; const gross = a > b ? a : b; const residual = gross - offset;
+  if (residual === 0n) return { a, b, offset, gross, residual, creditor: null, credited: 0n, debited: 0n, offsetBps: gross === 0n ? 0 : 10000 };
+  const creditor = b > a ? 'KE' : 'UG';
+  const credited = creditor === 'KE' ? residual : convert(residual, 'KES', 'UGX');
+  const debited = creditor === 'KE' ? estimateDebit(residual, 'UGX', 'KES') : estimateDebit(credited, 'KES', 'UGX');
+  return { a, b, offset, gross, residual, creditor, credited, debited, offsetBps: Number((offset * 10000n) / gross) };
+}
+// </pure>
+
+// ---------------------------------------------------------------- state
+const START = { UG: 500_000_000n, KE: 500_000_000n };   // UGX 500,000,000 and KES 5,000,000.00
+let S;
+function fresh() { S = { n: 0, pools: { UG: START.UG, KE: START.KE }, reserved: { UG: 0n, KE: 0n }, journals: [], transfers: [], batches: [], timer: null }; }
+fresh();
+const PARTNER = { UG: 'Partner UG', KE: 'Partner KE' }; const CC = { UG: 'UGX', KE: 'KES' };
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+function post(tid, text, lines) { S.journals.push({ tid, text, lines }); for (const l of lines) if (l.acct.startsWith('pool:')) S.pools[l.acct.split(':')[1]] += l.amt; }
+const bal = (acct) => S.journals.reduce((s, j) => s + j.lines.filter((l) => l.acct === acct).reduce((x, l) => x + l.amt, 0n), 0n);
+
+// ---------------------------------------------------------------- one transfer's life
+function build(t) {
+  const sc = t.sc, src = t.dir === 'ugke' ? 'UG' : 'KE', dst = t.dir === 'ugke' ? 'KE' : 'UG', S$ = CC[src], D$ = CC[dst]; t.src = src; t.dst = dst; t.S = S$; t.D = D$;
+  const ref = t.id; const steps = [];
+  const add = (state, text, o = {}) => steps.push({ state, text, ...o });
+  add('SUBMITTED', 'A business maker submits the payment. Their own approval is not enough: a second person must approve.');
+  add('SCREENING', sc === 'hit' ? 'The business is verified, but the recipient screening returns a possible match.' : 'The business is verified and the recipient screens clear. A screening outage would count as "not clear", never as clear.', sc === 'hit' ? { tone: 'warn' } : {});
+  if (sc === 'hit') {
+    add('ON_HOLD', 'Held for compliance. Nothing is quoted, funded or paid while a named person reviews it.', { tone: 'warn', choices: [
+      { label: 'Compliance: reject it', run: () => { t.final = 'REJECTED'; t.steps.length = t.idx; t.steps.push({ state: 'REJECTED', tone: 'bad', text: 'Rejected by compliance, with the reason on the record. No money moved.' }); } },
+      { label: 'Compliance: clear the match and release', run: () => {} }] });
+  }
+  add('QUOTED', `Quote: fee ${fmt(t.fee, S$)} ${S$} (0.35%), rate locked at ${RATE[S$ + '>' + D$]}, recipient receives ${fmt(t.dest, D$)} ${D$}. Valid for 10 minutes.`);
+  add('APPROVED', 'A different person at the business approves it. Policy is checked again at this point: the corridor, the partners\' licences and any approvals must still be current.');
+  add('AWAITING_FUNDS', `Pay ${fmt(t.amount, S$)} ${S$} to ${PARTNER[src]} with reference ${ref}. The partner holds the money; Mnada never does.`);
+  const got = sc === 'short' ? t.amount - t.amount / 100n : t.amount;
+  add('FUNDS_RECEIVED', sc === 'short' ? `The partner reports ${fmt(got, S$)} ${S$}, which is ${fmt(t.amount - got, S$)} short. The books record what really arrived.` : `The partner reports ${fmt(got, S$)} ${S$} received, matching the quote.`, {
+    tone: sc === 'short' ? 'warn' : '', fx: () => post(t.id, 'funds received', [{ acct: `pool:${src}:${S$}`, amt: got }, { acct: `customer_funds:${S$}`, amt: -got }]) });
+  if (sc === 'short') {
+    add('ON_HOLD', 'Held: the amount differs from the quote, so nothing is paid out. A person decides.', { tone: 'warn', choices: [
+      { label: 'Refund what arrived', run: () => { t.steps.length = t.idx; t.steps.push({ state: 'REFUNDED', tone: 'bad', text: `Refunded ${fmt(got, S$)} ${S$} to the payer, once.`, fx: () => post(t.id, 'refund', [{ acct: `customer_funds:${S$}`, amt: got }, { acct: `pool:${src}:${S$}`, amt: -got }]) }); t.final = 'REFUNDED'; } },
+      { label: 'Payer sends the missing amount', run: () => { t.steps.splice(t.idx, 0, { state: 'FUNDS_RECEIVED', text: `The missing ${fmt(t.amount - got, S$)} ${S$} arrives. Funding now matches the quote.`, fx: () => post(t.id, 'top-up received', [{ acct: `pool:${src}:${S$}`, amt: t.amount - got }, { acct: `customer_funds:${S$}`, amt: -(t.amount - got) }]) }); } }] });
+  }
+  let queued = sc === 'liq';
+  add('RESERVED', '', { run: (st) => {
+    const avail = S.pools[dst] - S.reserved[dst];
+    if ((queued || avail < t.dest) && !st.done) { st.done = true; return { state: 'QUEUED', tone: 'warn', text: `${PARTNER[dst]} has too little ${D$} to cover ${fmt(t.dest, D$)}. The payment waits in a queue and no payout is sent: a payout needs funding confirmed and liquidity reserved first.`, choices: [
+      { label: `${PARTNER[dst]} adds ${D$} liquidity`, run: () => { const add = t.dest * 2n; post(t.id, 'partner pre-funding', [{ acct: `pool:${dst}:${D$}`, amt: add }, { acct: `partner_funding:${D$}`, amt: -add }]); queued = false; } }] }; }
+    S.reserved[dst] += t.dest; t.reserved = true; return { state: 'RESERVED', text: `${fmt(t.dest, D$)} ${D$} is reserved at ${PARTNER[dst]}. Only then may a payout be instructed.` }; } });
+  add('PAYOUT_INSTRUCTED', `Instruction ${ref} sent to ${PARTNER[dst]} with a fixed key, so a repeat can never pay twice.`, { fx: () => { t.sent = 1; } });
+  const paid = () => { t.final = 'PAID'; S.reserved[dst] -= t.reserved ? t.dest : 0n; t.reserved = false;
+    post(t.id, 'payout', [{ acct: `customer_funds:${S$}`, amt: t.amount }, { acct: `fee_income:${S$}`, amt: -t.fee }, { acct: `fx_position:${S$}`, amt: -t.net }]);
+    post(t.id, 'payout (destination)', [{ acct: `fx_position:${D$}`, amt: t.dest }, { acct: `pool:${dst}:${D$}`, amt: -t.dest }]); };
+  if (sc === 'unk_paid') {
+    add('PAYOUT_UNKNOWN', 'No answer from the partner. This is unknown, not failed: Mnada does not send it again, and raises an alert.', { tone: 'warn' });
+    add('PAID', `Mnada asks the partner "did you do ${ref}?" using the same key. It answers yes. Recorded once: ${fmt(t.dest, D$)} ${D$} to the recipient. Instructions sent: 1.`, { tone: 'good', fx: paid });
+  } else if (sc === 'unk_none') {
+    add('PAYOUT_UNKNOWN', 'No answer from the partner. Unknown, not failed: nothing is sent again.', { tone: 'warn' });
+    add('PAYOUT_UNKNOWN', `Mnada asks the partner by key. It has no record of ${ref}.`, { tone: 'warn', choices: [
+      { label: 'Operations: partner confirms in writing it never received it', run: () => {} }] });
+    add('REFUND_PENDING', 'Before declaring it failed, the system asks the partner once more. It still has no record, so the payout is declared failed with the evidence on file.', { tone: 'warn' });
+    add('REFUNDED', `The payer is refunded ${fmt(got, S$)} ${S$} exactly once. The reservation is released.`, { tone: 'bad', fx: () => { t.final = 'REFUNDED'; S.reserved[dst] -= t.reserved ? t.dest : 0n; t.reserved = false; post(t.id, 'refund', [{ acct: `customer_funds:${S$}`, amt: got }, { acct: `pool:${src}:${S$}`, amt: -got }]); } });
+  } else {
+    add('PAID', `${PARTNER[dst]} confirms. The recipient is credited ${fmt(t.dest, D$)} ${D$}. The fee of ${fmt(t.fee, S$)} ${S$} stays with Mnada's books.`, { tone: 'good', fx: paid });
+  }
+  t.steps = steps;
+}
+
+function addTransfer(dir, amount, sc, instant) {
+  const S$ = dir === 'ugke' ? 'UGX' : 'KES', D$ = dir === 'ugke' ? 'KES' : 'UGX'; const fee = feeOf(amount), net = amount - fee;
+  const t = { id: 'MN-' + String(++S.n).padStart(4, '0'), dir, amount, fee, net, dest: convert(net, S$, D$), sc, idx: 0, shown: [], final: null, ask: null, netted: false, sent: 0, reserved: false };
+  build(t); S.transfers.unshift(t); step(t, instant); return t;
+}
+function stateLabel(t) { const last = t.shown[t.shown.length - 1]; return last ? last.state : 'DRAFT'; }
+function step(t, instant) {
+  clearTimeout(t.timer);
+  if (t.idx >= t.steps.length) { t.ask = null; render(); return; }
+  const st = t.steps[t.idx]; let s = st;
+  if (st.run) s = { ...st, ...st.run(st) };
+  if (s.choices && !s.asked) { t.shown.push(s); t.ask = s.choices; st.asked = true; if (st.run) { /* the queued step stays in place to be retried after the choice */ } render(); return; }
+  if (s.fx) s.fx();
+  t.shown.push(s); t.idx++; t.ask = null; render();
+  const manual = $('manual').checked && !instant;
+  if (!manual) { if (instant) step(t, true); else t.timer = setTimeout(() => step(t, false), 750); }
+}
+function choose(tid, i) {
+  const t = S.transfers.find((x) => x.id === tid); if (!t || !t.ask) return; const c = t.ask[i]; const waiting = t.steps[t.idx];
+  t.ask = null; c.run();
+  if (waiting && !waiting.run) { const i = t.steps.indexOf(waiting); if (i >= 0) t.steps.splice(i, 1); }   // a plain pause is replaced by what was decided; a queued step stays, to be retried now that liquidity has arrived
+  t.shown.push({ state: 'DECISION', text: 'Decision: ' + c.label.replace(/^[A-Za-z ]+: /, '') + '. It is on the record with the person\'s name.' });
+  step(t, false);
+}
+
+// ---------------------------------------------------------------- rendering
+const tone = (s) => (s.tone ? ' ' + s.tone : (s.state === 'PAID' ? ' good' : /REJECT|REFUNDED/.test(s.state) ? ' bad' : ''));
+function pillFor(t) { const s = stateLabel(t); const cls = s === 'PAID' ? 'good' : /REJECT|REFUNDED/.test(s) ? 'bad' : /HOLD|QUEUED|UNKNOWN|REFUND_PENDING/.test(s) ? 'warn' : ''; return `<span class="pill ${cls}">${esc(s.replace(/_/g, ' ').toLowerCase())}</span>`; }
+function renderTransfers() {
+  $('transfers').innerHTML = S.transfers.map((t) => `<article class="t" id="${t.id}">
+    <div class="t-head"><strong>${t.id} · ${t.dir === 'ugke' ? 'Uganda → Kenya' : 'Kenya → Uganda'}</strong>${pillFor(t)}</div>
+    <div class="facts"><div><span>Payer sends</span><b>${fmt(t.amount, t.S)} ${t.S}</b></div><div><span>Fee (0.35%)</span><b>${fmt(t.fee, t.S)} ${t.S}</b></div><div><span>Rate locked</span><b>${RATE[t.S + '>' + t.D]}</b></div><div><span>Recipient gets</span><b>${fmt(t.dest, t.D)} ${t.D}</b></div></div>
+    <ol class="steps">${t.shown.map((s) => `<li class="${tone(s).trim()}"><div><b>${esc(s.state)}</b><span>${esc(s.text)}</span></div></li>`).join('')}</ol>
+    ${t.ask ? `<div class="ask"><p>Waiting for a person</p><div class="row">${t.ask.map((c, i) => `<button type="button" class="${i ? 'sec' : ''}" data-choose="${t.id}:${i}">${esc(c.label)}</button>`).join('')}</div></div>` : ''}
+    ${!t.ask && t.idx < t.steps.length && $('manual').checked ? `<div class="row" style="margin-top:6px"><button type="button" class="sec" data-next="${t.id}">Next step</button></div>` : ''}
+  </article>`).join('') || '<p class="muted" style="margin-top:12px">No transfers yet. Send one above, or run an example day.</p>';
+}
+function renderNetting() {
+  const ready = S.transfers.filter((t) => t.final === 'PAID' && !t.netted); const r = netTransfers(ready);
+  let h = `<p class="muted">Opposite-direction payments between the same two partners cancel each other. Payouts never wait for this.</p>`;
+  if (!ready.length) h += `<p>${S.transfers.some((t) => t.final === 'PAID') ? 'Everything paid has been netted.' : 'Nothing is paid yet. Paid transfers appear here.'}</p>`;
+  else {
+    const pct = r.offsetBps / 100; const sh = r.gross === 0n ? 0 : Number((r.offset * 1000n) / r.gross) / 10;
+    h += `<div class="facts"><div><span>${ready.length} paid transfers</span><b>${ready.filter((t) => t.dir === 'ugke').length} UG→KE, ${ready.filter((t) => t.dir === 'keug').length} KE→UG</b></div><div><span>Offset ratio</span><b>${pct.toFixed(2)}%</b></div></div>
+    <div class="bars"><div class="bar"><span>Uganda → Kenya, owed in KES: <b class="mono">${fmt(r.b, 'KES')}</b></span><div class="track"><div class="off" style="width:${r.b === 0n ? 0 : Number((r.offset * 1000n) / (r.b || 1n)) / 10}%"></div><div class="res" style="width:${r.b === 0n ? 0 : 100 - Number((r.offset * 1000n) / (r.b || 1n)) / 10}%"></div></div></div>
+    <div class="bar"><span>Kenya → Uganda, owed in KES: <b class="mono">${fmt(r.a, 'KES')}</b></span><div class="track"><div class="off" style="width:${r.a === 0n ? 0 : Number((r.offset * 1000n) / (r.a || 1n)) / 10}%"></div><div class="res" style="width:${r.a === 0n ? 0 : 100 - Number((r.offset * 1000n) / (r.a || 1n)) / 10}%"></div></div></div></div>
+    <div class="legend"><span><i style="background:var(--accent)"></i>Cancels out locally: KES ${fmt(r.offset, 'KES')}</span><span><i style="background:var(--warn)"></i>Crosses the border: KES ${fmt(r.residual, 'KES')}</span></div>`;
+    if (r.residual === 0n) h += `<p>Everything offsets. Nothing needs to cross the border.</p><div class="row"><button type="button" id="settle">Close the batch</button></div>`;
+    else {
+      const debtor = r.creditor === 'KE' ? 'UG' : 'KE';
+      h += `<p style="margin-top:10px"><b>${PARTNER[debtor]}</b> sends <b class="mono">${fmt(r.credited, CC[r.creditor])} ${CC[r.creditor]}</b> to <b>${PARTNER[r.creditor]}</b>, costing about <b class="mono">${fmt(r.debited, CC[debtor])} ${CC[debtor]}</b> at the locked rate.</p>
+      <h3>Route, chosen by policy first, then cost</h3>
+      <div class="scroll"><table class="route"><thead><tr><th>Route</th><th class="n">Cost</th><th>Allowed?</th></tr></thead><tbody>${routes(r).map((x) => `<tr class="${x.pick ? 'pick' : ''}"><td>${x.name}</td><td class="n">${x.bps} bps</td><td>${esc(x.why)}</td></tr>`).join('')}</tbody></table></div>
+      <label class="opt" for="pretend" style="margin-top:8px"><input type="checkbox" id="pretend" ${S.pretend ? 'checked' : ''}> Pretend every stablecoin approval exists (simulation only)</label>
+      ${S.pretend ? `<label for="peg" style="margin-top:6px;max-width:260px">Token price (1.0000 is the peg)<input id="peg" inputmode="decimal" value="${esc(S.peg || '1.0000')}"></label>` : ''}
+      <div class="row" style="margin-top:10px"><button type="button" id="settle">Send the difference over the ${routes(r).find((x) => x.pick).name.toLowerCase()} route</button></div>`;
+    }
+  }
+  S.batches.slice().reverse().forEach((b) => { h += `<div class="chk ok">Batch ${b.n}: ${b.count} transfers netted at ${(b.offsetBps / 100).toFixed(2)}%. ${b.residual === 0n ? 'Nothing crossed the border.' : `${fmt(b.credited, b.cc)} ${b.cc} crossed by ${b.route}.`}</div>`; });
+  $('netting').innerHTML = h;
+}
+function routes(r) {
+  const peg = S.peg || '1.0000'; const m = /^\d+(\.\d+)?$/.test(peg) ? peg.match(/^(\d+)(?:\.(\d+))?$/) : null; let dev = 0n;
+  if (m) { const f = m[2] || ''; const den = 10n ** BigInt(f.length); const num = BigInt(m[1] + f); dev = ((num > den ? num - den : den - num) * 10000n + den - 1n) / den; }
+  const stableOk = !!S.pretend && dev <= 50n;
+  const list = [
+    { name: 'Bank transfer', bps: 25, ok: true, why: 'Yes: licensed partners at both ends' },
+    { name: 'PAPSS', bps: 10, ok: false, why: 'No: neither partner offers it' },
+    { name: 'Stablecoin', bps: 5, ok: stableOk, why: stableOk ? 'Yes: approvals, token and providers in place' : S.pretend ? `No: the token is ${dev} bps off its peg (limit 50), so it falls back to bank` : 'No: feature off, no regulator approvals, no approved token, no licensed provider' },
+  ];
+  const pick = list.filter((x) => x.ok).sort((a, b) => a.bps - b.bps)[0]; pick.pick = true; return list;
+}
+function renderBooks() {
+  const rows = [['UG', 'UGX'], ['KE', 'KES']].map(([p, c]) => `<tr><td>${PARTNER[p]}</td><td>${c}</td><td class="n">${fmt(S.pools[p], c)}</td><td class="n">${fmt(S.reserved[p], c)}</td><td class="n">${fmt(S.pools[p] - S.reserved[p], c)}</td><td class="n">${fmt(S.pools[p] - START[p], c, true)}</td></tr>`).join('');
+  const fees = { UGX: -bal('fee_income:UGX'), KES: -bal('fee_income:KES') };
+  const unb = ['UGX', 'KES'].filter((c) => S.journals.reduce((s, j) => s + j.lines.filter((l) => l.acct.endsWith(':' + c)).reduce((x, l) => x + l.amt, 0n), 0n) !== 0n);
+  const open = S.transfers.some((t) => t.final === 'PAID' && !t.netted);
+  let h = `<p class="muted">These are Mnada's records of its position at each partner. The partners hold the money.</p><div class="scroll"><table><thead><tr><th>Partner</th><th></th><th class="n">Balance</th><th class="n">Reserved</th><th class="n">Available</th><th class="n">Change</th></tr></thead><tbody>${rows}</tbody></table></div>
+  <div class="facts" style="margin-top:10px"><div><span>Fees earned, UGX</span><b>${fmt(fees.UGX, 'UGX')}</b></div><div><span>Fees earned, KES</span><b>${fmt(fees.KES, 'KES')}</b></div><div><span>Journal entries</span><b>${S.journals.length}</b></div></div>
+  <div class="chk ${unb.length ? 'no' : 'ok'}">${unb.length ? 'Books do NOT balance in ' + unb.join(', ') : 'Books balanced: every entry sums to zero in each currency.'}</div>`;
+  if (S.transfers.length && !open && S.batches.length) {
+    const dU = S.pools.UG - START.UG - fees.UGX, dK = S.pools.KE - START.KE - fees.KES;
+    h += `<div class="chk ${dU === 0n && dK === 0n ? 'ok' : 'no'}" style="margin-top:6px">After netting, each partner's position has moved by its fees${dU === 0n && dK === 0n ? ' only.' : `, plus a tracked FX difference of ${fmt(dU, 'UGX', true)} UGX and ${fmt(dK, 'KES', true)} KES (rounding, kept in a separate account in the real system).`}</div>`;
+  }
+  h += `<details><summary>Journal (latest 14 entries)</summary><div class="j">${esc(S.journals.slice(-14).map((j) => `${j.tid} ${j.text}\n` + j.lines.map((l) => `   ${l.amt > 0n ? 'Dr' : 'Cr'} ${l.acct.padEnd(22)} ${fmt(l.amt < 0n ? -l.amt : l.amt, l.acct.split(':').pop())}`).join('\n')).join('\n'))}</div></details>`;
+  $('books').innerHTML = h;
+}
+function render() { renderTransfers(); renderNetting(); renderBooks(); }
+
+// ---------------------------------------------------------------- actions
+function settle() {
+  const ready = S.transfers.filter((t) => t.final === 'PAID' && !t.netted); if (!ready.length) return; const r = netTransfers(ready); const route = r.residual === 0n ? 'none' : routes(r).find((x) => x.pick).name.toLowerCase();
+  const id = 'NET-' + String(S.batches.length + 1).padStart(3, '0');
+  if (r.residual > 0n) {
+    const deb = r.creditor === 'KE' ? 'UG' : 'KE'; const dc = CC[deb], cc = CC[r.creditor];
+    post(id, `residual transfer by ${route}`, [{ acct: `pool:${r.creditor}:${cc}`, amt: r.credited }, { acct: `fx_position:${cc}`, amt: -r.credited }, { acct: `fx_position:${dc}`, amt: r.debited }, { acct: `pool:${deb}:${dc}`, amt: -r.debited }]);
+  }
+  // the offset part never moves: its positions close against each other in the FX position accounts
+  for (const t of ready) t.netted = true;
+  S.batches.push({ n: id, count: ready.length, offsetBps: r.offsetBps, residual: r.residual, credited: r.credited, cc: r.creditor ? CC[r.creditor] : 'KES', route });
+  render();
+}
+$('newForm').addEventListener('submit', (e) => {
+  e.preventDefault(); const dir = $('dir').value; const c = dir === 'ugke' ? 'UGX' : 'KES'; const a = parseMajor($('amt').value, c);
+  if (a === null || a <= 0n) { $('formMsg').textContent = `Enter an amount in ${c}${CCY[c].d ? ' with at most 2 decimals' : ' as a whole number'}.`; return; }
+  if (a > 5_000_000_000n) { $('formMsg').textContent = 'That is above the mock limit for one transfer.'; return; }
+  $('formMsg').textContent = ''; addTransfer(dir, a, $('scn').value, false);
+});
+$('dir').addEventListener('change', () => { $('amt').value = $('dir').value === 'ugke' ? '10,000,000' : '450,000.00'; });
+$('example').addEventListener('click', () => {
+  for (const [d, a] of [['ugke', '10,000,000'], ['ugke', '4,000,000'], ['keug', '450,000.00'], ['keug', '120,000.00'], ['ugke', '2,500,000']]) { const c = d === 'ugke' ? 'UGX' : 'KES'; addTransfer(d, parseMajor(a, c), 'normal', true); }
+  $('formMsg').textContent = 'Five transfers ran to the end. Now net them on the right.';
+});
+$('reset').addEventListener('click', () => { for (const t of S.transfers) clearTimeout(t.timer); fresh(); $('formMsg').textContent = ''; render(); });
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.choose) { const [id, i] = b.dataset.choose.split(':'); choose(id, Number(i)); }
+  else if (b.dataset.next) { const t = S.transfers.find((x) => x.id === b.dataset.next); if (t) step(t, false); }
+  else if (b.id === 'settle') settle();
+});
+document.addEventListener('change', (e) => { if (e.target.id === 'pretend') { S.pretend = e.target.checked; renderNetting(); } if (e.target.id === 'peg') { S.peg = e.target.value.trim(); renderNetting(); } if (e.target.id === 'manual') render(); });
+render();
+</script>

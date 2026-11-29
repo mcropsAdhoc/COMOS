@@ -5,6 +5,9 @@ Written at M14. Read this first; it points to everything else.
 ## In one paragraph
 Mnada coordinates cross-border B2B settlement between licensed partners: it nets opposite payments, sends only the difference across the border, keeps books and an audit trail, and never holds client money or tokens (R1). **Everything runs against simulators. There is no live mode (R8)**, and `/console/readiness` correctly says "not ready". What remains is work only people and outside parties can do.
 
+## Try it
+`docs/simulator/index.html` is a self-contained, in-browser simulator of mock transfers (open it in any browser, no server). It mirrors the engine's money rules (fee rounded up, recipient amount rounded down, offset = the smaller direction) and the lifecycle, including screening hits, wrong amounts, liquidity shortage and unknown payout results. It is a teaching aid with sample rates, not the real system; the real portal runs with `npm run up` or `npm run e2e`.
+
 ## What exists
 | Area | Where |
 |---|---|
