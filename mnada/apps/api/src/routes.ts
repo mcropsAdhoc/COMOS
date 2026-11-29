@@ -46,6 +46,8 @@ interface RouteDef {
   body?: z.ZodType;
 }
 const registry: RouteDef[] = [];
+/** Every registered route and the roles it admits (read-only view, for the authorization audit test and documentation). */
+export const routeTable = (): ReadonlyArray<Pick<RouteDef, "method" | "path" | "roles">> => registry;
 
 const requireRole2 = (p: Principal, roles: readonly Role[]) => { if (!p.roles.some((r) => roles.includes(r))) throw new AuthError(403, 'insufficient role'); };
 const principalOf = (req: FastifyRequest): Principal => {

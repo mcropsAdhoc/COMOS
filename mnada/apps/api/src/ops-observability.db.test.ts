@@ -125,7 +125,7 @@ describe.skipIf(!TEST_DB_URL)('operating the system: integrity, alerts, metrics,
       await reconcileStatements(h.d, 'sim-bank-ug', new Date(0), new Date(Date.now() + 3_600_000));
       const a = (await evaluateAlerts(h.db)).find((x) => x.key === 'exceptions_money_or_records')!;
       expect(a.severity).toBe('critical'); expect(Object.keys((a.detail as { kinds: object }).kinds)).toEqual(expect.arrayContaining(['unknown_statement_line', 'position_break']));
-      await h.db.query("UPDATE ops_exception SET resolved_at = now(), resolved_by = 'x', resolution = 'test' WHERE resolved_at IS NULL");
+      await h.db.query("UPDATE ops_exception SET resolved_at = now(), resolved_by = 'ops-test', resolution = 'closed by the test, with a reason' WHERE resolved_at IS NULL");
       expect(await alertKeys()).not.toContain('exceptions_money_or_records');
     });
     it('a partner licence nearing its end, a pool below its minimum, a failed integrity check', async () => {
