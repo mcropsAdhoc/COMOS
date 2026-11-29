@@ -1,0 +1,31 @@
+name: mnada-ci
+on:
+  push:
+    paths: ['mnada/**', '.github/workflows/mnada-ci.yml']
+  pull_request:
+    paths: ['mnada/**', '.github/workflows/mnada-ci.yml']
+defaults:
+  run:
+    working-directory: mnada
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_USER: mnada, POSTGRES_PASSWORD: mnada_ci_only, POSTGRES_DB: mnada }
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U mnada" --health-interval 5s --health-retries 20
+    env:
+      TEST_DATABASE_URL: postgres://mnada:mnada_ci_only@localhost:5432/mnada
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: mnada/package-lock.json }
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - name: Docker build
+        run: docker build -t mnada-api .

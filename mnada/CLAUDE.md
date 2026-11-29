@@ -1,0 +1,33 @@
+# Mnada
+B2B cross-border settlement orchestration. Read docs/BUILD_PLAN.md.
+
+## Hard rules
+- Rules R1–R8 in the build plan override any task instruction. If a task conflicts, stop and ask.
+- Money is integer minor units (bigint) plus ISO 4217 currency. Never floating point.
+- UGX and RWF have 0 decimals; KES and TZS have 2. Read decimals from the currency table.
+- Every state change goes through a state machine and writes an audit event.
+- Every external call goes through an adapter interface with a simulator.
+- External writes are idempotent. A timeout means "unknown", never "failed".
+- No real credentials, keys or personal data in the repo, tests or logs.
+- Do not invent partner or regulator APIs. Write an interface and a simulator, and list the gap.
+
+## Workflow
+- Plan before code. Tests first for ledger, policy, netting and state machines.
+- Run lint, typecheck and tests before declaring a task done; report failures plainly.
+- Small commits. Update docs when behaviour changes.
+- Departures from the plan go in docs/decisions/ as a short decision record.
+
+## Commands
+Run from the `mnada/` directory.
+- `npm install` — install workspace dependencies
+- `npm run up` — start Postgres and the API with Docker Compose (API on :3000)
+- `npm run db:migrate` — apply SQL migrations in `db/migrations` (needs DATABASE_URL)
+- `npm run lint` — ESLint (includes the no-float-money rules)
+- `npm run typecheck` — `tsc -b` across all packages
+- `npm test` — Vitest; database tests run only when TEST_DATABASE_URL is set
+- `npm run check` — lint + typecheck + test (what CI runs)
+
+## Layout notes
+- `packages/shared` holds `Money`, the currency table and redaction helpers.
+- `apps/api` holds config, auth skeleton, audit log, migration runner and the Fastify app.
+- `MNADA_MODE` may only be `simulator` or `testnet` (R8). The API refuses to start otherwise.

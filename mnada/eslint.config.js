@@ -1,0 +1,27 @@
+import js from '@eslint/js';
+import tseslint from 'typescript-eslint';
+
+// Float-money guard (plan M0 acceptance): money is bigint minor units. Fractional literals and
+// float parsing are banned everywhere; a deliberate exception needs an eslint-disable comment
+// with a reason, which shows up in review.
+const noFloat = [
+  { selector: "Literal[raw=/^\\d+\\.\\d+$/]", message: 'Fractional number literals are banned: money is bigint minor units. Use bps/ratios (bigint).' },
+  { selector: "Literal[raw=/^\\d+(\\.\\d+)?[eE]/]", message: 'Exponent number literals are banned. Use bigint.' },
+  { selector: "CallExpression[callee.name='parseFloat']", message: 'parseFloat is banned. Use parseDecimal from @mnada/shared.' },
+  { selector: "CallExpression[callee.property.name='parseFloat']", message: 'parseFloat is banned. Use parseDecimal from @mnada/shared.' },
+  { selector: "CallExpression[callee.name='Number'][arguments.0.type='MemberExpression'][arguments.0.property.name=/amount/i]", message: 'Do not convert amounts to Number.' },
+  { selector: "MemberExpression[object.name='Math'][property.name=/^(round|floor|ceil|trunc)$/]", message: 'Math rounding is banned. Use mulRatio with an explicit rounding mode.' },
+];
+
+export default tseslint.config(
+  { ignores: ['**/dist/**', '**/node_modules/**', 'coverage/**'] },
+  js.configs.recommended,
+  ...tseslint.configs.recommended,
+  {
+    files: ['**/*.ts'],
+    rules: {
+      'no-restricted-syntax': ['error', ...noFloat],
+      '@typescript-eslint/no-floating-promises': 'off',
+    },
+  },
+);
