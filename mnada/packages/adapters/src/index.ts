@@ -170,3 +170,4 @@ export interface AdapterRegistry {
   stablecoin(adapterKey: string): StablecoinRail;
   liquidity(adapterKey: string): LiquidityProvider;
 }
+export { HttpPartnerAdapter, PartnerProtocolError, type HttpPartnerConfig } from './http.js';

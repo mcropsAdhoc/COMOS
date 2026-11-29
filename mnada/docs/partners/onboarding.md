@@ -21,3 +21,6 @@ Everything above applies, plus: the partner must be a licensed provider in its c
 
 ## If the partner will bid in the liquidity auction
 It must also pass `runLiquidityConformance`: bids in the requested currency and valid into the future, answers `no_bid` instead of failing, and executes at exactly the debit it agreed. A sandbox that cannot simulate a declined bid, a held transfer or a chain failure fails those checks rather than skipping them.
+
+## The adapter scaffold
+`HttpPartnerAdapter` speaks the reference protocol in `wire-protocol.md`. For a real partner, change its request and response shapes to the partner's specification (keeping the rules at its top: signed, keyed writes never retried, unclear means unknown, exact amounts), run all three conformance suites against the partner's sandbox, then wire it into a registry in a reviewed change. No real partner is integrated.

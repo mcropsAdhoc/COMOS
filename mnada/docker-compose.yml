@@ -3,6 +3,8 @@
 services:
   postgres:
     image: postgres:16
+    restart: unless-stopped
+    volumes: ["pgdata:/var/lib/postgresql/data"]
     environment:
       POSTGRES_USER: mnada
       POSTGRES_PASSWORD: mnada_dev_only
@@ -15,6 +17,7 @@ services:
 
   migrate:
     build: .
+    healthcheck: { disable: true }   # a one-shot job
     command: ["node", "apps/api/dist/migrate-cli.js"]
     environment:
       DATABASE_URL: postgres://mnada:mnada_dev_only@postgres:5432/mnada
@@ -23,6 +26,7 @@ services:
 
   seed:
     build: .
+    healthcheck: { disable: true }   # a one-shot job
     command: ["node", "apps/api/dist/seed-cli.js"]
     environment:
       MNADA_MODE: simulator
@@ -31,6 +35,8 @@ services:
 
   worker:
     build: .
+    restart: unless-stopped
+    healthcheck: { disable: true }   # the worker serves no port; watch its alerts and the outbox metrics instead
     command: ["node", "apps/api/dist/worker-main.js"]
     environment:
       MNADA_MODE: simulator
@@ -44,6 +50,7 @@ services:
 
   api:
     build: .
+    restart: unless-stopped
     ports: ["3000:3000"]
     environment:
       MNADA_MODE: simulator
@@ -59,6 +66,7 @@ services:
   # The development identity provider: ANY user id signs in. Simulator mode only; it refuses to start otherwise (R8).
   idp:
     build: .
+    healthcheck: { disable: true }
     command: ["node", "apps/api/dist/dev-idp-main.js"]
     ports: ["8081:8081"]
     environment:
@@ -79,4 +87,9 @@ services:
       OIDC_ISSUER_INTERNAL: http://idp:8081
       OIDC_CLIENT_ID: mnada-web
       MNADA_MODE: simulator
-    depends_on: [api, idp]
+    depends_on:
+      api: { condition: service_healthy }
+      idp: { condition: service_started }
+
+volumes:
+  pgdata:

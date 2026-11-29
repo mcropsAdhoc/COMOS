@@ -202,7 +202,7 @@ export async function planResidual(d: SettlementDeps, batchId: string): Promise<
   return 'planned';
 }
 
-interface ST { id: string; batch_id: string; rail: string; debtor_adapter: string; creditor_adapter: string; debtor_currency: string; creditor_currency: string; amount: string; debtor_position: string; estimated_debit: string; fx_tolerance_bps: number; idempotency_key: string; external_ref: string | null; state: string; attempts: number; fallback_from: string | null; submitted_at: Date | null; provider_adapter: string | null; agreed_debit: string | null }
+export interface ST { id: string; batch_id: string; rail: string; debtor_adapter: string; creditor_adapter: string; debtor_currency: string; creditor_currency: string; amount: string; debtor_position: string; estimated_debit: string; fx_tolerance_bps: number; idempotency_key: string; external_ref: string | null; state: string; attempts: number; fallback_from: string | null; submitted_at: Date | null; provider_adapter: string | null; agreed_debit: string | null }
 const getST = async (q: Db | pg.PoolClient, batchId: string) => (await q.query<ST>('SELECT * FROM settlement_transfer WHERE batch_id=$1', [batchId])).rows[0] ?? null;
 
 /**
@@ -329,7 +329,7 @@ async function instructStablecoin(d: SettlementDeps, st: ST, req: PayoutRequest,
  * closed as not paid (the database refuses too). It uses a NEW idempotency key, because the provider would answer the old key with the old transfer.
  * Returns false if there is no allowed bank route: a person must decide, and nothing is sent.
  */
-async function fallbackToBank(d: SettlementDeps, st: ST, outcome: 'failed' | 'cancelled', reason: string): Promise<boolean> {
+export async function fallbackToBank(d: SettlementDeps, st: ST, outcome: 'failed' | 'cancelled', reason: string): Promise<boolean> {
   const t = d.clock?.() ?? new Date();
   const debMeta = await partnerMeta(d.db, st.debtor_adapter); const crMeta = await partnerMeta(d.db, st.creditor_adapter);
   const debCcy = st.debtor_currency.trim() as CurrencyCode;

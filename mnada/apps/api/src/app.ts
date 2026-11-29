@@ -4,7 +4,7 @@ import type { KeyProvider } from './crypto.js';
 import { toApiError } from './errors.js';
 import { registerRoutes } from './routes.js';
 import type { SettlementDeps } from './settlement.js';
-import { RateLimiter } from './rate-limit.js';
+import { RateLimiter, SharedRateLimiter, type Limiter } from './rate-limit.js';
 import { metrics, renderDatabaseGauges } from './metrics.js';
 import { timingSafeEqual } from 'node:crypto';
 import type { Notifier } from './notifier.js';
@@ -21,7 +21,7 @@ export interface AppDeps {
   fieldKeys: KeyProvider;
   settlement?: SettlementDeps;
   /** Requests per minute: per organisation (or user, for staff), and per address for callers who are not signed in. */
-  rateLimit?: { perMinute?: number; anonPerMinute?: number; now?: () => number };
+  rateLimit?: { perMinute?: number; anonPerMinute?: number; now?: () => number; store?: 'memory' | 'database' };
   /** Honour X-Forwarded-For (set only when a trusted proxy sets it; otherwise clients could choose their own address). */
   trustProxy?: boolean;
   /** Where log lines go. Tests capture them to prove nothing sensitive is written. */
@@ -65,7 +65,9 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   });
 
   const perMinute = deps.rateLimit?.perMinute ?? 600; const anonPerMinute = deps.rateLimit?.anonPerMinute ?? 60;
-  const limiter = new RateLimiter(perMinute, deps.rateLimit?.now); const anonLimiter = new RateLimiter(anonPerMinute, deps.rateLimit?.now);
+  const shared = deps.rateLimit?.store === 'database';
+  const limiter: Limiter = shared ? new SharedRateLimiter({ query: (q, p) => deps.db.query(q, p as never) as never }, perMinute) : new RateLimiter(perMinute, deps.rateLimit?.now);
+  const anonLimiter: Limiter = shared ? new SharedRateLimiter({ query: (q, p) => deps.db.query(q, p as never) as never }, anonPerMinute) : new RateLimiter(anonPerMinute, deps.rateLimit?.now);
 
   app.decorateRequest('principal', null);
   const authn = authenticate(deps.keys, { issuer: deps.config.OIDC_ISSUER, audience: deps.config.OIDC_AUDIENCE });
@@ -78,7 +80,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     let authError: unknown;
     await authn(req).catch((e: unknown) => { authError = e; });
     const key = req.principal ? (req.principal.organisationId ? `org:${req.principal.organisationId}` : `user:${req.principal.userId}`) : `ip:${req.ip}`;
-    const d = (req.principal ? limiter : anonLimiter).take(bearer && !req.principal ? `bad:${req.ip}` : key);
+    const d = await (req.principal ? limiter : anonLimiter).take(bearer && !req.principal ? `bad:${req.ip}` : key);
     reply.header('ratelimit-limit', d.limit); reply.header('ratelimit-remaining', d.remaining);
     if (!d.allowed) {
       reply.header('retry-after', d.retryAfterSeconds);

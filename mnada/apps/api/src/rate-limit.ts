@@ -5,7 +5,10 @@
  */
 export interface Decision { allowed: boolean; remaining: number; retryAfterSeconds: number; limit: number }
 
-export class RateLimiter {
+/** Both limiters answer the same question; the shared one is asynchronous because it asks the database. */
+export interface Limiter { take(key: string): Decision | Promise<Decision> }
+
+export class RateLimiter implements Limiter {
   private buckets = new Map<string, { tokens: number; at: number }>();
   constructor(private readonly perMinute: number, private readonly now: () => number = Date.now, private readonly maxKeys = 50_000) {
     if (!Number.isInteger(perMinute) || perMinute < 1) throw new Error('rate limit must be a positive whole number per minute');
@@ -32,4 +35,26 @@ export class RateLimiter {
     }
   }
   get size(): number { return this.buckets.size; }
+}
+
+/**
+ * A fixed one-minute window counted in the database, so the limit holds across every API process: the quota is the quota, not the quota times
+ * the number of instances. It costs one small write per request, so it is opt-in (RATE_LIMIT_STORE=database). If the database cannot be reached
+ * it falls back to this process's own in-memory limit rather than turning every request into an error.
+ */
+export class SharedRateLimiter implements Limiter {
+  private fallback: RateLimiter; private calls = 0;
+  constructor(private readonly db: { query: (sql: string, p?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }> }, private readonly perMinute: number, now?: () => number) {
+    if (!Number.isInteger(perMinute) || perMinute < 1) throw new Error('rate limit must be a positive whole number per minute');
+    this.fallback = new RateLimiter(perMinute, now);
+  }
+  async take(key: string): Promise<Decision> {
+    try {
+      const r = await this.db.query(`INSERT INTO rate_window (key, window_start, hits) VALUES ($1, date_trunc('minute', now()), 1)
+        ON CONFLICT (key, window_start) DO UPDATE SET hits = rate_window.hits + 1 RETURNING hits, 60 - extract(second from now())::int AS reset`, [key]);
+      if (++this.calls % 500 === 0) void this.db.query("DELETE FROM rate_window WHERE window_start < now() - interval '10 minutes'").catch(() => undefined);
+      const hits = Number(r.rows[0]!.hits); const allowed = hits <= this.perMinute;
+      return { allowed, remaining: Math.max(0, this.perMinute - hits), retryAfterSeconds: allowed ? 0 : Math.max(1, Number(r.rows[0]!.reset)), limit: this.perMinute };
+    } catch { return this.fallback.take(key); }
+  }
 }

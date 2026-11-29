@@ -21,11 +21,14 @@ const schema = z.object({
   /** Where alerts are posted (a pager or chat bridge you control). Without it alerts only reach the log, which wakes nobody. */
   ALERT_WEBHOOK_URL: z.string().url().optional(),
   ALERT_WEBHOOK_SECRET: z.string().min(16).optional(),
-  /** Set only when a trusted proxy sets X-Forwarded-For. */
+  /** Stablecoin peg tolerance and confirm time; a two-person-approved setting overrides these (see stablecoin-settings.ts). */
   STABLECOIN_MAX_DEPEG_BPS: z.coerce.number().int().min(1).max(500).default(50),
   STABLECOIN_CONFIRM_SECONDS: z.coerce.number().int().min(60).max(86_400).default(900),
   AUCTION_SECONDS: z.coerce.number().int().min(30).max(86_400).default(300),
   AUCTION_RESERVE_BPS: z.coerce.number().int().min(0).max(1000).default(100),
+  /** 'database' makes the request limit hold across every API process (one small write per request); 'memory' limits each process on its own. */
+  RATE_LIMIT_STORE: z.enum(['memory', 'database']).default('memory'),
+  /** Set only when a trusted proxy sets X-Forwarded-For. */
   TRUST_PROXY: z.enum(['true', 'false']).default('false'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
 });

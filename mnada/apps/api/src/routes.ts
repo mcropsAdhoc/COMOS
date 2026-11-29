@@ -13,6 +13,7 @@ import { countsByState, listBatches, listBeneficiaries, listMemberships, listOrg
 import { addMembership, setRiskTier } from './organisations.js';
 import { screenSubject } from './screening.js';
 import { approveResidualAfterFxMove } from './netting.js';
+import { confirmAttemptClosure, listClosures, proposeAttemptClosure } from './attempt-closure.js';
 import { confirmStablecoinSetting, enterStablecoinSetting, stablecoinLimits } from './stablecoin-settings.js';
 import { confirmProviderApproval, enterProviderApproval, getAuction, openAuction, revokeProviderApproval } from './auction.js';
 import { paymentReference, requote } from './settlement.js';
@@ -259,9 +260,15 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     const sd2 = deps.settlement;
     route({ method: 'POST', path: '/v1/ops/netting-batches/:id/accept-fx-move', summary: 'Accept a sharp currency move so a parked residual transfer can go ahead', roles: ['mnada_operations'], write: true, body: reason },
     async (req, body, p) => { idemKey(req); await approveResidualAfterFxMove(sd2, p, id.parse(req.params).id, body.reason); return { data: { status: 'accepted' } }; });
+    route({ method: 'POST', path: '/v1/ops/netting-batches/:id/close-stablecoin-attempt', summary: 'Propose closing a stuck stablecoin attempt on the provider\'s written confirmation (step 1 of 2)', roles: ['mnada_operations'], write: true, body: z.object({ evidence: z.string().min(30).max(1000) }) },
+    async (req, body, p) => { idemKey(req); return { status: 201, data: { id: await proposeAttemptClosure(db, p, id.parse(req.params).id, body.evidence), status: 'awaiting_confirmation' } }; });
+    route({ method: 'POST', path: '/v1/admin/attempt-closures/:id/confirm', summary: 'Confirm closing a stuck stablecoin attempt (step 2 of 2, a different administrator; the provider is asked again first)', roles: ['administrator'], write: true },
+    async (req, _b, p) => ({ data: { result: await confirmAttemptClosure(sd2, p, id.parse(req.params).id) } }));
     route({ method: 'POST', path: '/v1/ops/netting-batches/:id/auction', summary: 'Open a sealed-bid liquidity auction for a residual that has not been sent (needs the auction enabled and approved providers)', roles: ['mnada_operations'], write: true },
     async (req, _b, p) => { idemKey(req); return { status: 201, data: await openAuction(sd2, p, id.parse(req.params).id) }; });
   }
+  route({ method: 'GET', path: '/v1/admin/attempt-closures', summary: 'Requests to close stuck stablecoin attempts', roles: ['administrator', 'mnada_operations'] },
+  async () => ({ data: { items: await listClosures(db) } }));
   route({ method: 'GET', path: '/v1/ops/auctions', summary: 'Recent auctions (bid amounts stay hidden until the deadline)', roles: [...STAFF] },
   async () => ({ data: { items: (await db.query("SELECT a.id, a.batch_id, a.state, a.deadline, a.amount, a.creditor_currency, a.debtor_currency, a.winner_adapter, a.winning_debit, (SELECT count(*)::int FROM auction_bid b WHERE b.auction_id = a.id) AS bids FROM auction a ORDER BY a.created_at DESC LIMIT 50")).rows } }));
   route({ method: 'GET', path: '/v1/ops/stablecoin-attempts', summary: 'Recent stablecoin tries and how each ended', roles: [...STAFF] },

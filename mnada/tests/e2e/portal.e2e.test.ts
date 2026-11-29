@@ -95,6 +95,27 @@ describe('the portal and console, in a real browser, against the real API and si
       expect(await a2.innerText('main')).toContain('Nothing is waiting');
     });
 
+    it('stablecoin limits and go-live evidence are entered by one administrator and confirmed by another; the document itself is never kept', async () => {
+      const a1 = await as({ sub: 'admin-1', roles: ['administrator'] }); await a1.goto('/console/admin');
+      await a1.locator('#sc-bps').fill('25'); await a1.locator('#sc-sec').fill('600'); await a1.locator('#sc-from').fill('2020-01-01'); await a1.locator('#sc-why').fill('tighter while the corridor is new');
+      await press(a1, a1.getByRole('button', { name: 'Enter limits' }));
+      expect(await a1.innerText('main')).toContain('Stablecoin limits: 25 bps from the peg, 600 seconds');
+      await a1.locator('#ev-kind').selectOption('incident_contacts'); await a1.locator('#ev-doc').setInputFiles({ name: 'contacts.pdf', mimeType: 'application/pdf', buffer: Buffer.from('on-call roster, version 3') });
+      await a1.locator('#ev-ref').fill('vault://legal/incident-contacts-v3'); await a1.locator('#ev-who').fill('Head of Operations');
+      await press(a1, a1.getByRole('button', { name: 'Record evidence' }));
+      const text = await a1.innerText('main');
+      expect(text).toContain('Go-live evidence: incident_contacts'); expect(text).toContain('vault://legal/incident-contacts-v3');
+      expect(text).not.toContain('on-call roster');                                                             // the document is never shown or kept
+      expect(await a1.getByRole('button', { name: 'Confirm', exact: true }).count()).toBe(0);                  // not offered to the person who entered them
+      const a2 = await as({ sub: 'admin-2', roles: ['administrator'] }); await a2.goto('/console/admin');
+      for (let i = 0; i < 2; i++) { await a2.goto('/console/admin'); await press(a2, a2.getByRole('button', { name: 'Confirm', exact: true }).first()); }
+      expect(await a2.innerText('main')).toContain('Nothing is waiting');
+      await a2.goto('/console/liquidity');
+      expect(await a2.innerText('main')).toMatch(/25 bps/); expect(await a2.innerText('main')).toContain('two administrators');
+      const ops = await as({ sub: 'ops-1', roles: ['mnada_operations'] }); await ops.goto('/console/readiness');
+      expect(await ops.innerText('main')).toMatch(/On-call and incident contacts recorded\s+Done/);   // the confirmed evidence is what turns the item on
+    });
+
     it('the maker adds a recipient and creates a draft, then submits it; the system checks and quotes it', async () => {
       const m = await as({ sub: 'maker-1', roles: ['business_maker'], org: orgId });
       expect(m.url()).toContain('/payments');
@@ -226,7 +247,7 @@ describe('the portal and console, in a real browser, against the real API and si
       expect(text).not.toMatch(/ready for live money\s*[:.]?\s*yes/i);
       await ops.goto('/console/liquidity');
       const liq = await ops.innerText('main');
-      expect(liq).toContain('Stablecoin limits in force'); expect(liq).toMatch(/50 bps/); expect(liq).toMatch(/No auctions yet/);
+      expect(liq).toContain('Stablecoin limits in force'); expect(liq).toMatch(/\d+ bps/); expect(liq).toMatch(/No auctions yet/);
       const maker = await as({ sub: 'maker-1', roles: ['business_maker'], org: orgId });
       await maker.goto('/console/readiness');
       expect(await maker.innerText('main')).not.toContain('Not possible in this build');   // closed to businesses

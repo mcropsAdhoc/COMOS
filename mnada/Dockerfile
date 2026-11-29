@@ -9,6 +9,7 @@ COPY packages/simulators/package.json packages/simulators/
 COPY packages/policy/package.json packages/policy/
 COPY packages/netting/package.json packages/netting/
 COPY apps/api/package.json apps/api/
+COPY apps/web/package.json apps/web/
 RUN npm ci
 COPY packages packages
 COPY apps apps
@@ -38,4 +39,6 @@ COPY --from=build /app/apps/api/dist apps/api/dist
 COPY db db
 USER node
 EXPOSE 3000
+# The API answers /livez without touching the database; the worker and one-shot jobs override this check in compose.
+HEALTHCHECK --interval=15s --timeout=3s --start-period=20s --retries=4 CMD ["node", "-e", "fetch('http://127.0.0.1:'+(process.env.PORT||3000)+'/livez').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
 CMD ["node", "apps/api/dist/server.js"]

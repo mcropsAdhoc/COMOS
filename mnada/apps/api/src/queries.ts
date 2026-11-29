@@ -123,6 +123,10 @@ export async function pendingConfirmations(db: Db, p: Principal) {
     approvals: (await tx.query("SELECT id, country, rail, reference, valid_from, valid_to, entered_by FROM approval WHERE confirmed_by IS NULL AND revoked_at IS NULL ORDER BY created_at")).rows,
     fees: (await tx.query('SELECT id, source_country, destination_country, bps, valid_from, entered_by FROM fee_schedule WHERE confirmed_by IS NULL ORDER BY created_at')).rows,
     partnerAccounts: (await tx.query('SELECT id, adapter_key, currency, entered_by FROM partner_account WHERE confirmed_by IS NULL ORDER BY created_at')).rows,
+    stablecoinSettings: (await tx.query('SELECT id, max_depeg_bps, confirm_seconds, valid_from, reason, entered_by FROM stablecoin_setting WHERE confirmed_by IS NULL ORDER BY created_at')).rows,
+    providerApprovals: (await tx.query('SELECT id, adapter_key, debtor_currency, creditor_currency, valid_from, valid_to, entered_by FROM liquidity_provider_approval WHERE confirmed_by IS NULL AND revoked_at IS NULL ORDER BY created_at')).rows,
+    evidence: (await tx.query('SELECT id, kind, scope, reference, signer, entered_by FROM readiness_evidence WHERE confirmed_by IS NULL ORDER BY created_at')).rows,
+    attemptClosures: (await tx.query('SELECT c.id, t.batch_id, c.evidence, c.entered_by FROM attempt_closure c JOIN settlement_attempt a ON a.id = c.attempt_id JOIN settlement_transfer t ON t.id = a.transfer_id WHERE c.outcome IS NULL ORDER BY c.created_at')).rows,
   }), { kind: 'staff' });
 }
 

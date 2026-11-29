@@ -34,3 +34,4 @@ export class ScreeningSimulator implements ScreeningProvider {
 
 export * from './fx.js';
 export * from './partner.js';
+export * from './http-server.js';

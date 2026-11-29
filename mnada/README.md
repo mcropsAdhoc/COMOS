@@ -165,3 +165,7 @@ Console pages for alerts and readiness, and conformance suites for the stablecoi
 
 ## What M10 adds
 Paged and checkpointed audit-chain verification (with a daily full pass), two-person-approved stablecoin tolerances, and a console page for auctions and stablecoin tries. See `docs/decisions/0012-m10-audit-checkpoints-and-settings.md`.
+
+## What M11 adds
+A database-backed shared rate limit; a two-person, provider-rechecked way to close a stuck stablecoin attempt; an HTTP partner adapter scaffold with a fake partner server (not any real partner's API); deployment files checked by tests, a smoke script and a deployment guide; and administration and netting screens for stablecoin limits, provider approvals, go-live evidence, auctions and attempt closures.
+See `docs/decisions/0013-m11-leftovers-adapter-scaffold-deployment-ui.md`, `docs/deployment.md`, `docs/partners/wire-protocol.md`.

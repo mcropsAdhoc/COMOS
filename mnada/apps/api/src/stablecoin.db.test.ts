@@ -8,7 +8,8 @@ import type { SettlementDeps } from './settlement.js';
 import { reconcileStatements } from './statements.js';
 import { TEST_DB_URL } from './test-db.js';
 import { createFlowHarness } from './test-flows.js';
-import { admin1, admin2 } from './test-fixtures.js';
+import { admin1, admin2, ops } from './test-fixtures.js';
+import { confirmAttemptClosure, proposeAttemptClosure } from './attempt-closure.js';
 
 describe('pegDeviationBps', () => {
   it('is exact decimal arithmetic, rounded up', () => {
@@ -190,6 +191,40 @@ describe.skipIf(!TEST_DB_URL)('M7: the stablecoin leg of a residual transfer, an
     ug.payAnyway(firstKey);            // a misbehaving provider executes the cancelled transfer
     await reconcileBoth();
     expect((await h.exceptionsOf('paid_after_attempt_ended')).at(-1)).toMatchObject({ adapterKey: 'sim-bank-ug' });
+  });
+
+  describe('closing a stuck attempt by hand (two people, and the provider is asked again)', () => {
+    const stuck = async () => { const b = await newBatch(); ug.nextChain('stuck'); await settleResiduals(stuckD); await settleResiduals(stuckD); return b; };
+    const evidence = 'Provider support (ticket 4471, A. Okello, 14:05 today) confirmed in writing the transfer was dropped and will never execute.';
+    it('needs written evidence, an operations proposer and a different administrator; then the bank rail pays once', async () => {
+      const b = await stuck();
+      await expect(proposeAttemptClosure(db, ops, b.id, 'too short')).rejects.toThrow(/30 characters/);
+      await expect(proposeAttemptClosure(db, admin1, b.id, evidence)).rejects.toThrow();            // not an operations role
+      const id = await proposeAttemptClosure(db, ops, b.id, evidence);
+      await expect(proposeAttemptClosure(db, ops, b.id, evidence)).rejects.toThrow(/already waiting/);
+      await expect(confirmAttemptClosure(d, ops, id)).rejects.toThrow();                            // only administrators confirm
+      expect((await attempts(b.id))[0]).toMatchObject({ outcome: 'in_flight' });                    // nothing has changed yet
+      expect(await confirmAttemptClosure(d, admin1, id)).toBe('closed');
+      await expect(confirmAttemptClosure(d, admin2, id)).rejects.toThrow(/already been decided/);
+      expect(await transfer(b.id)).toMatchObject({ rail: 'bank', fallback_from: 'stablecoin' });
+      expect((await attempts(b.id))[0]).toMatchObject({ outcome: 'failed' });
+      await drive();
+      expect((await getBatch(db, b.id))!.state).toBe('settled');
+      // and if the provider pays after all, reconciliation raises it as a possible double payment
+      ug.confirmStuck(`residual:${b.id}`);
+      await reconcileBoth();
+      expect((await h.exceptionsOf('paid_after_attempt_ended')).at(-1)).toMatchObject({ adapterKey: 'sim-bank-ug' });
+    });
+    it('is REFUSED when the provider now reports the transfer as paid: it settles normally instead', async () => {
+      const b = await stuck();
+      const id = await proposeAttemptClosure(db, ops, b.id, evidence);
+      ug.confirmStuck(`residual:${b.id}`);                                                          // it confirms before the second person agrees
+      expect(await confirmAttemptClosure(d, admin1, id)).toBe('refused');
+      expect(await transfer(b.id)).toMatchObject({ rail: 'stablecoin', fallback_from: null });
+      await drive();
+      expect((await getBatch(db, b.id))!.state).toBe('settled');
+      expect(await attempts(b.id)).toMatchObject([{ outcome: 'succeeded' }]);
+    });
   });
 
   it('the database door for a fallback needs a new key, a stablecoin attempt on record, and nothing in flight', async () => {

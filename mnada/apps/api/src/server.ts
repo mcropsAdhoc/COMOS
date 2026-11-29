@@ -17,7 +17,7 @@ const fieldKeys = new LocalKeyProvider(config.FIELD_ENCRYPTION_KEY);
 // Real partner adapters arrive only with partner specifications and sandbox access (R8).
 const settlement = { db, adapters: new SimulatedRegistry(), fx: new FxRateSimulator(), screening: new ScreeningSimulator(), fieldKeys };
 const notifier = config.ALERT_WEBHOOK_URL ? new WebhookNotifier(config.ALERT_WEBHOOK_URL, config.ALERT_WEBHOOK_SECRET) : new LogNotifier();
-const app = buildApp({ config, db, keys: createRemoteJWKSet(new URL(config.OIDC_JWKS_URI)), fieldKeys, settlement, notifier, trustProxy: config.TRUST_PROXY === 'true', hsts: config.MNADA_MODE !== 'simulator', ...(config.METRICS_TOKEN ? { metricsToken: config.METRICS_TOKEN } : {}) });
+const app = buildApp({ rateLimit: { store: config.RATE_LIMIT_STORE }, config, db, keys: createRemoteJWKSet(new URL(config.OIDC_JWKS_URI)), fieldKeys, settlement, notifier, trustProxy: config.TRUST_PROXY === 'true', hsts: config.MNADA_MODE !== 'simulator', ...(config.METRICS_TOKEN ? { metricsToken: config.METRICS_TOKEN } : {}) });
 
 const close = async () => {
   await app.close();

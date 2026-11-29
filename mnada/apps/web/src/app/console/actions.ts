@@ -66,8 +66,16 @@ export async function reconcileAction(f: FormData) {
 
 // ---- two-person administration
 export async function confirmAction(f: FormData) {
-  const kind = text(f, 'kind'); const path = { approval: 'approvals', fee: 'fees', account: 'partner-accounts' }[kind];
+  const kind = text(f, 'kind'); const path = { approval: 'approvals', fee: 'fees', account: 'partner-accounts', setting: 'stablecoin-settings', provider: 'liquidity-providers', evidence: 'evidence', closure: 'attempt-closures' }[kind];
   if (!path) throw new Error('unknown item');
+  if (kind === 'closure') {   // this one asks the provider again, and may refuse: say which
+    await attempt(() => '/console/admin', 'Done.', '/console/admin', async () => {
+      const r = await api<{ result: 'closed' | 'refused' }>(`/v1/admin/${path}/${text(f, 'id')}/confirm`, { method: 'POST', idempotencyKey: text(f, 'idem') });
+      if (r.result === 'refused') throw new FormError('Refused: the provider now reports this transfer as paid (or it had already ended), so it was left to settle normally. Nothing was closed.');
+      return '';
+    });
+    return;
+  }
   await attempt(() => '/console/admin', 'Confirmed.', '/console/admin', () => post(f, `/v1/admin/${path}/${text(f, 'id')}/confirm`, undefined));
 }
 export async function enterApprovalAction(f: FormData) {
@@ -84,4 +92,42 @@ export async function enterFeeAction(f: FormData) {
 export async function enterPartnerAccountAction(f: FormData) {
   await attempt(() => '/console/admin', 'Entered. A different administrator must confirm it before it is used.', '/console/admin', () => post(f, '/v1/admin/partner-accounts', {
     adapterKey: text(f, 'adapterKey'), currency: text(f, 'currency'), details: { account_number: text(f, 'account_number'), bank_name: text(f, 'bank_name') } }));
+}
+
+// ---- liquidity, stablecoin and go-live evidence (administrators; every one needs a second person)
+export async function enterStablecoinSettingAction(f: FormData) {
+  await attempt(() => '/console/admin', 'Entered. A different administrator must confirm it before it applies.', '/console/admin', () => {
+    const maxDepegBps = Number.parseInt(text(f, 'maxDepegBps'), 10); const confirmSeconds = Number.parseInt(text(f, 'confirmSeconds'), 10);
+    if (!Number.isInteger(maxDepegBps) || maxDepegBps < 1 || maxDepegBps > 500) throw new FormError('The peg tolerance is 1 to 500 basis points.');
+    if (!Number.isInteger(confirmSeconds) || confirmSeconds < 60 || confirmSeconds > 86_400) throw new FormError('The time allowed is 60 to 86,400 seconds.');
+    return post(f, '/v1/admin/stablecoin-settings', { maxDepegBps, confirmSeconds, validFrom: new Date(text(f, 'validFrom')).toISOString(), reason: reasonOf(f) });
+  });
+}
+export async function enterProviderApprovalAction(f: FormData) {
+  await attempt(() => '/console/admin', 'Entered. A different administrator must confirm it before the provider can bid.', '/console/admin', () => post(f, '/v1/admin/liquidity-providers', {
+    adapterKey: text(f, 'adapterKey'), debtorCurrency: text(f, 'debtorCurrency'), creditorCurrency: text(f, 'creditorCurrency'), reference: text(f, 'reference'), evidenceFile: text(f, 'evidenceFile'),
+    validFrom: new Date(text(f, 'validFrom')).toISOString(), validTo: new Date(text(f, 'validTo')).toISOString() }));
+}
+/** The document itself is never stored: its fingerprint is computed here, from the file the administrator chose, and only the fingerprint and where the document is kept are recorded. */
+export async function enterEvidenceAction(f: FormData) {
+  await attempt(() => '/console/admin', 'Recorded. A different administrator must confirm it before it counts.', '/console/admin', async () => {
+    const file = f.get('document');
+    if (!(file instanceof File) || file.size === 0) throw new FormError('Choose the signed document. It is not kept: only its fingerprint is recorded.');
+    if (file.size > 25 * 1024 * 1024) throw new FormError('That file is larger than 25 MB.');
+    const { createHash } = await import('node:crypto');
+    const sha256 = createHash('sha256').update(Buffer.from(await file.arrayBuffer())).digest('hex');
+    const scope = text(f, 'scope'); const validUntil = text(f, 'validUntil'); const summary = text(f, 'summary');
+    return post(f, '/v1/admin/evidence', { kind: text(f, 'kind'), reference: text(f, 'reference'), signer: text(f, 'signer'), sha256, ...(scope ? { scope } : {}), ...(validUntil ? { validUntil } : {}), ...(summary ? { summary } : {}) });
+  });
+}
+
+// ---- operations: auctions and stuck stablecoin attempts
+export async function openAuctionAction(f: FormData) {
+  const to = '/console/netting';
+  await attempt(() => to, 'The auction is open. Bids stay hidden until the deadline; nothing is sent for this transfer until it closes.', to, () => post(f, `/v1/ops/netting-batches/${text(f, 'id')}/auction`, undefined));
+}
+export async function proposeClosureAction(f: FormData) {
+  const to = '/console/netting'; const evidence = text(f, 'evidence');
+  if (evidence.length < 30) throw new FormError('Write what the provider confirmed, who said it, when, and where it is kept (at least 30 characters).');
+  await attempt(() => to, 'Proposed. An administrator must confirm it; the provider is asked again at that moment.', to, () => post(f, `/v1/ops/netting-batches/${text(f, 'id')}/close-stablecoin-attempt`, { evidence }));
 }
