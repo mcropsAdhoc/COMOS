@@ -33,6 +33,8 @@ export interface AdvanceResult { state: PaymentState; progressed: boolean; note?
 
 const SYS = { id: 'system', role: 'mnada_operations' };
 const now = (d: SettlementDeps) => d.clock?.() ?? new Date();
+/** The reference a payer quotes when paying the collection partner. One format, used for the instruction and shown to the customer. */
+export const paymentReference = (paymentId: string): string => `MN-${paymentId.slice(0, 8)}`;
 const key = (d: string, ...p: string[]) => [d, ...p].join(':');
 
 // ---------------------------------------------------------------- helpers
@@ -201,7 +203,7 @@ async function callCollection(d: SettlementDeps, paymentId: string): Promise<voi
   const org = (await d.db.query<{ legal_name: string; country: string; registration_number: string }>('SELECT o.legal_name, o.country, o.registration_number FROM organisation o JOIN payment p ON p.organisation_id=o.id WHERE p.id=$1', [paymentId])).rows[0]!;
   let res;
   try {
-    res = await d.adapters.collection(tr.adapterKey).createCollection({ paymentId, amount: tr.amount, reference: `MN-${paymentId.slice(0, 8)}`,
+    res = await d.adapters.collection(tr.adapterKey).createCollection({ paymentId, amount: tr.amount, reference: paymentReference(paymentId),
       payer: { name: org.legal_name, country: org.country.trim(), registrationNumber: org.registration_number } }, tr.idempotencyKey);
   } catch (e) {
     await d.db.query('UPDATE rail_transfer SET attempts = attempts + 1, last_error = $2 WHERE id = $1', [tr.id, e instanceof Error ? e.message : 'error']);
@@ -334,7 +336,7 @@ async function buildPayoutRequest(d: SettlementDeps, paymentId: string, tr: Tran
   const r = (await d.db.query<{ legal_name: string; o_country: string; registration_number: string; name: string; b_country: string; payout_method: 'bank' | 'mobile_money'; account_details: Buffer; key_id: string; beneficiary_id: string }>(
     `SELECT o.legal_name, o.country AS o_country, o.registration_number, b.name, b.country AS b_country, b.payout_method, b.account_details, b.key_id, b.id AS beneficiary_id
        FROM payment p JOIN organisation o ON o.id=p.organisation_id JOIN beneficiary b ON b.id=p.beneficiary_id WHERE p.id=$1`, [paymentId])).rows[0]!;
-  return { paymentId, amount: tr.amount, reference: `MN-${paymentId.slice(0, 8)}`,
+  return { paymentId, amount: tr.amount, reference: paymentReference(paymentId),
     originator: { name: r.legal_name, country: r.o_country.trim(), registrationNumber: r.registration_number },
     beneficiary: { name: r.name, country: r.b_country.trim(), payoutMethod: r.payout_method, accountDetails: decryptJson(d.fieldKeys, r.key_id, r.account_details, `beneficiary:${r.beneficiary_id}`) } };
 }

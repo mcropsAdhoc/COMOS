@@ -8,7 +8,12 @@ import { createBeneficiary } from './beneficiaries.js';
 import { type Db } from './db.js';
 import type { KeyProvider } from './crypto.js';
 import { createOrganisation, setKybStatus } from './organisations.js';
-import { approvePayment, createPayment, getPaymentAs, transitionPaymentAs } from './payments.js';
+import { approvePayment, createPayment, getPaymentAs, PaymentNotFoundError, transitionPaymentAs } from './payments.js';
+import { countsByState, listBatches, listBeneficiaries, listMemberships, listOrganisations, listPayments, opsSummary, paymentDetailForStaff, paymentTimeline, pendingConfirmations, statementCsv } from './queries.js';
+import { addMembership, setRiskTier } from './organisations.js';
+import { screenSubject } from './screening.js';
+import { approveResidualAfterFxMove } from './netting.js';
+import { paymentReference, requote } from './settlement.js';
 import { loadQuote } from './quotes.js';
 import { handleWebhook, type SettlementDeps } from './settlement.js';
 import { listExceptions, resolveException } from './exceptions.js';
@@ -49,7 +54,7 @@ export interface RouteDeps { db: Db; fieldKeys: KeyProvider; settlement?: Settle
 
 export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   const { db } = deps;
-  const route = <B extends z.ZodType | undefined>(def: Omit<RouteDef, 'body'> & { body?: B }, handler: (req: FastifyRequest, body: B extends z.ZodType ? z.infer<B> : undefined, p: Principal) => Promise<{ status?: number; data: unknown; replayed?: boolean }>) => {
+  const route = <B extends z.ZodType | undefined>(def: Omit<RouteDef, 'body'> & { body?: B }, handler: (req: FastifyRequest, body: B extends z.ZodType ? z.infer<B> : undefined, p: Principal) => Promise<{ status?: number; data: unknown; replayed?: boolean; headers?: Record<string, string> }>) => {
     registry.push(def as RouteDef);
     app.route({
       method: def.method,
@@ -60,6 +65,7 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
         const body = (def.body ? def.body.parse(req.body) : undefined) as never;
         const out = await handler(req, body, p);
         if (out.replayed) reply.header('Idempotent-Replayed', 'true');
+        for (const [k, v] of Object.entries(out.headers ?? {})) reply.header(k, v);
         return reply.status(out.status ?? 200).send(out.data);
       },
     });
@@ -108,7 +114,11 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     const pay = await getPaymentAs(db, p, id.parse(req.params).id);
     // The quote is read under the same tenant scope, so it is never shown across organisations.
     const quote = pay.quoteId ? await withTransaction(db, (tx) => loadQuote(tx, pay.quoteId!), scopeFor(p)) : null;
-    return { data: { ...pay, quote } };
+    // A payment waiting for funds tells its customer where to pay, and which reference to use.
+    const funding = pay.state === 'AWAITING_FUNDS' && quote
+      ? { partner: (await withTransaction(db, (tx) => tx.query<{ name: string }>('SELECT p.name FROM partner p JOIN quote q ON q.source_partner = p.adapter_key WHERE q.id = $1 LIMIT 1', [quote.id]), scopeFor(p))).rows[0]?.name ?? null, reference: paymentReference(pay.id), amount: quote.source }
+      : null;
+    return { data: { ...pay, quote, funding } };
   });
 
   route({ method: 'POST', path: '/v1/admin/approvals', summary: 'Enter a regulator approval (step 1 of 2)', roles: ['administrator'], write: true,
@@ -154,21 +164,95 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     async (req, body, p) => { idemKey(req); return { data: await reconcileStatements(sd, body.adapterKey, body.from, body.to, p.userId) }; });
   }
 
-  route({ method: 'GET', path: '/v1/statements', summary: "The organisation's payments with amounts, fees and state, cursor-paginated", roles: ['business_maker', 'business_approver'] },
-  async (req, _b, p) => {
-    const q = page.parse(req.query);
-    let after: { t: string; id: string } | null = null;
-    if (q.cursor) { try { after = JSON.parse(Buffer.from(q.cursor, 'base64url').toString('utf8')); } catch { throw Object.assign(new Error('invalid cursor'), { statusCode: 400 }); } }
-    const limit = q.limit ?? 50;
-    const rows = await withTransaction(db, async (tx) => (await tx.query(
-      `SELECT p.id, p.state, p.amount, p.currency, p.created_at, p.created_at::text AS created_text, p.paid_at, q.fee_amount, q.dest_amount, q.dest_currency
-         FROM payment p LEFT JOIN quote q ON q.id = p.quote_id
-        WHERE ($1::timestamptz IS NULL OR (p.created_at, p.id) < ($1, $2::uuid)) ORDER BY p.created_at DESC, p.id DESC LIMIT $3`, [after?.t ?? null, after?.id ?? null, limit + 1])).rows, scopeFor(p));
-    const items = rows.slice(0, limit).map((r) => ({ paymentId: r.id, state: r.state, amount: { amount: String(r.amount), currency: String(r.currency).trim() }, fee: r.fee_amount === null ? null : String(r.fee_amount),
-      destination: r.dest_amount === null ? null : { amount: String(r.dest_amount), currency: String(r.dest_currency).trim() }, createdAt: r.created_at, paidAt: r.paid_at }));
-    const last = rows.length > limit ? rows[limit - 1] : null;
-    return { data: { items, nextCursor: last ? Buffer.from(JSON.stringify({ t: last.created_text, id: last.id })).toString('base64url') : null } };
+  const listQ = page.extend({ state: z.string().max(400).optional(), from: z.coerce.date().optional(), to: z.coerce.date().optional() });
+  const statesOf = (s?: string) => (s ? s.split(',') : undefined);
+  const BUSINESS = ['business_maker', 'business_approver'] as const;
+  const STAFF = ['mnada_operations', 'compliance_officer', 'partner_operator', 'administrator'] as const;
+
+  route({ method: 'GET', path: '/v1/me', summary: 'Who am I, and which organisation', roles: [] }, async (_req, _b, p) => {
+    const org = p.organisationId ? (await withTransaction(db, (tx) => tx.query<{ legal_name: string; kyb_status: string }>('SELECT legal_name, kyb_status FROM organisation WHERE id=$1', [p.organisationId]), scopeFor(p))).rows[0] : undefined;
+    return { data: { userId: p.userId, roles: p.roles, organisationId: p.organisationId, organisation: org ? { name: org.legal_name, kybStatus: org.kyb_status } : null } };
   });
+  route({ method: 'GET', path: '/v1/beneficiaries', summary: "The organisation's beneficiaries (never their account details)", roles: [...BUSINESS] },
+  async (_req, _b, p) => ({ data: { items: await listBeneficiaries(db, p), nextCursor: null } }));
+  route({ method: 'GET', path: '/v1/payments', summary: "The organisation's payments, newest first, cursor-paginated", roles: [...BUSINESS] },
+  async (req, _b, p) => { const q = listQ.parse(req.query); return { data: await listPayments(db, p, { ...(statesOf(q.state) ? { states: statesOf(q.state)! } : {}), ...(q.limit ? { limit: q.limit } : {}), ...(q.cursor ? { cursor: q.cursor } : {}) }) }; });
+  route({ method: 'GET', path: '/v1/payments/:id/events', summary: "A payment's history (states and times)", roles: [...BUSINESS] },
+  async (req, _b, p) => ({ data: { items: await paymentTimeline(db, p, id.parse(req.params).id) } }));
+  route({ method: 'POST', path: '/v1/payments/:id/requote', summary: 'Ask for a new quote after the old one expired (a fresh approval is then needed)', roles: ['business_maker'], write: true },
+  async (req, _b, p) => {
+    idemKey(req);
+    if (!deps.settlement) throw Object.assign(new Error('not available'), { statusCode: 501 });
+    const pay = await getPaymentAs(db, p, id.parse(req.params).id);
+    if (pay.makerId !== p.userId) throw new AuthError(403, 'only the maker may ask for a new quote');
+    if (pay.state !== 'EXPIRED') throw Object.assign(new Error(`payment is ${pay.state}, not expired`), { statusCode: 409 });
+    await requote(deps.settlement, pay.id);
+    return { data: await getPaymentAs(db, p, pay.id) };
+  });
+
+  route({ method: 'GET', path: '/v1/statements', summary: "The organisation's payments with amounts, fees and state; ?format=csv for a spreadsheet", roles: [...BUSINESS] },
+  async (req, _b, p) => {
+    const q = listQ.extend({ format: z.enum(['json', 'csv']).optional() }).parse(req.query);
+    if (q.format === 'csv') {
+      return { data: await statementCsv(db, p, { ...(q.from ? { from: q.from } : {}), ...(q.to ? { to: q.to } : {}) }), headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': 'attachment; filename="mnada-statement.csv"', 'cache-control': 'no-store' } };
+    }
+    return { data: await listPayments(db, p, { ...(q.from ? { from: q.from } : {}), ...(q.to ? { to: q.to } : {}), ...(statesOf(q.state) ? { states: statesOf(q.state)! } : {}), ...(q.limit ? { limit: q.limit } : {}), ...(q.cursor ? { cursor: q.cursor } : {}) }) };
+  });
+
+  // ---- operations and compliance console
+  route({ method: 'GET', path: '/v1/ops/summary', summary: 'Counts for the console home', roles: [...STAFF] }, async (_req, _b, p) => ({ data: await opsSummary(db, p) }));
+  route({ method: 'GET', path: '/v1/ops/payments', summary: 'All payments, newest first (staff)', roles: [...STAFF] },
+  async (req, _b, p) => { const q = listQ.parse(req.query); return { data: await listPayments(db, p, { staff: true, ...(statesOf(q.state) ? { states: statesOf(q.state)! } : {}), ...(q.limit ? { limit: q.limit } : {}), ...(q.cursor ? { cursor: q.cursor } : {}) }) }; });
+  route({ method: 'GET', path: '/v1/ops/payments/:id', summary: 'One payment with its quote, transfers, exceptions and parties (staff)', roles: [...STAFF] },
+  async (req, _b, p) => {
+    const pid = id.parse(req.params).id;
+    return { data: { ...(await paymentDetailForStaff(db, p, pid)), timeline: await paymentTimeline(db, p, pid, true) } };
+  });
+  const reason = z.object({ reason: z.string().min(5).max(500) });
+  const complianceMove = (action: string, to: 'ON_HOLD' | 'REFUND_PENDING' | 'REJECTED' | 'RELEASE', summary: string) =>
+    route({ method: 'POST', path: `/v1/compliance/payments/:id/${action}`, summary, roles: ['compliance_officer'], write: true, body: reason },
+    async (req, body, p) => {
+      const pid = id.parse(req.params).id; const cur = await getPaymentAs(db, p, pid);
+      const target = to === 'RELEASE' ? cur.heldFrom : to;
+      if (!target) throw Object.assign(new Error('this payment is not on hold'), { statusCode: 409 });
+      const r = await transitionPaymentAs(db, p, { paymentId: pid, to: target, idempotencyKey: idemKey(req), reason: body.reason });
+      return { data: r.value, replayed: r.replayed };
+    });
+  complianceMove('hold', 'ON_HOLD', 'Place a payment on hold');
+  complianceMove('release', 'RELEASE', 'Release a held payment to where it was held from');
+  complianceMove('refund', 'REFUND_PENDING', 'Send a held or expired payment that received funds to refund');
+  complianceMove('reject', 'REJECTED', 'Reject a payment that has received no funds');
+
+  route({ method: 'GET', path: '/v1/ops/organisations', summary: 'Organisations and their verification status', roles: ['mnada_operations', 'compliance_officer', 'administrator'] },
+  async (_req, _b, p) => ({ data: { items: await listOrganisations(db, p), nextCursor: null } }));
+  route({ method: 'GET', path: '/v1/ops/organisations/:id/memberships', summary: "An organisation's users and limits", roles: ['mnada_operations', 'compliance_officer', 'administrator'] },
+  async (req, _b, p) => ({ data: { items: await listMemberships(db, p, id.parse(req.params).id) } }));
+  route({ method: 'POST', path: '/v1/compliance/organisations/:id/screen', summary: 'Screen an organisation now', roles: ['compliance_officer'], write: true },
+  async (req, _b, p) => {
+    idemKey(req);
+    if (!deps.settlement) throw Object.assign(new Error('not available'), { statusCode: 501 });
+    const oid = id.parse(req.params).id;
+    const org = (await withTransaction(db, (tx) => tx.query<{ legal_name: string; country: string }>('SELECT legal_name, country FROM organisation WHERE id=$1', [oid]), { kind: 'staff' })).rows[0];
+    if (!org) throw new PaymentNotFoundError(oid);
+    const outcome = await screenSubject(db, deps.settlement.screening, { subjectType: 'organisation', subjectId: oid, name: org.legal_name, country: org.country.trim() }, p.userId);
+    return { data: { outcome } };
+  });
+  route({ method: 'POST', path: '/v1/compliance/organisations/:id/risk-tier', summary: 'Set an organisation risk tier', roles: ['compliance_officer'], write: true,
+    body: z.object({ tier: z.enum(['low', 'medium', 'high', 'prohibited']), reason: z.string().min(5).max(500) }) },
+  async (req, body, p) => { idemKey(req); return { data: await setRiskTier(db, p, id.parse(req.params).id, body.tier, body.reason) }; });
+  route({ method: 'POST', path: '/v1/admin/memberships', summary: 'Grant a role (business roles need an organisation and per-currency limits)', roles: ['administrator'], write: true,
+    body: z.object({ userId: z.string().min(1).max(200), organisationId: z.uuid().nullable(), role: z.enum(ROLES), paymentLimits: z.array(z.object({ amount: z.string().regex(/^\d+$/), currency: z.enum(CURRENCY_CODES as [string, ...string[]]) })).max(10).default([]) }) },
+  async (req, body, p) => { idemKey(req); return { status: 201, data: { id: await addMembership(db, p, { userId: body.userId, organisationId: body.organisationId, role: body.role, paymentLimits: body.paymentLimits.map((l) => ({ amount: BigInt(l.amount), currency: l.currency as never })) }) } }; });
+  route({ method: 'GET', path: '/v1/admin/pending', summary: 'Approvals, fees and partner accounts waiting for a second administrator', roles: ['administrator'] },
+  async (_req, _b, p) => ({ data: await pendingConfirmations(db, p) }));
+  route({ method: 'GET', path: '/v1/ops/netting-batches', summary: 'Netting batches and their residual transfers', roles: [...STAFF] },
+  async (_req, _b, p) => ({ data: { items: await listBatches(db, p), nextCursor: null } }));
+  if (deps.settlement) {
+    const sd2 = deps.settlement;
+    route({ method: 'POST', path: '/v1/ops/netting-batches/:id/accept-fx-move', summary: 'Accept a sharp currency move so a parked residual transfer can go ahead', roles: ['mnada_operations'], write: true, body: reason },
+    async (req, body, p) => { idemKey(req); await approveResidualAfterFxMove(sd2, p, id.parse(req.params).id, body.reason); return { data: { status: 'accepted' } }; });
+  }
+  void countsByState;
 
   // Partner webhooks are authenticated by their signature, not by a user token. The raw bytes are what is signed.
   if (deps.settlement) {

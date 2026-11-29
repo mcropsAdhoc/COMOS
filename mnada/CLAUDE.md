@@ -26,6 +26,8 @@ Run from the `mnada/` directory.
 - `npm run lint` — ESLint (includes the no-float-money rules)
 - `npm run typecheck` — `tsc -b` across all packages
 - `npm run worker -w @mnada/api` — run the outbox worker (needs DATABASE_URL + auth env)
+- `npm run e2e` — builds the portal and drives it in Chromium with every service running in one process (needs TEST_DATABASE_URL)
+- `npm run build:web` — production build of the portal
 - `npm test` — Vitest; database tests run only when TEST_DATABASE_URL is set
 - `npm run check` — lint + typecheck + test (what CI runs)
 
@@ -43,6 +45,10 @@ Run from the `mnada/` directory.
 - `statements.ts`: reconcile by exact amount match; every mismatch becomes an exception, never an auto-correction.
 - Database roles: tenant code uses `withTransaction(..., {kind:'tenant'})` => `mnada_app` (short grant list); staff code `{kind:'staff'}` =>
   `mnada_staff`. A new table is invisible to tenants unless a migration grants it explicitly.
+- `apps/web`: Next.js, server components + server actions, NO client state. Forms must work without JavaScript. Amounts are text -> minor units on the
+  server (`toMinorUnits`) and shown from exact decimal text (`formatMoney`); never `Number()` an amount. Every form carries a fresh idempotency key.
+  Copy rule R7: describe what Mnada coordinates and what partners do; never call Mnada a bank, wallet or licensed provider (`copy.test.ts` enforces).
+  The portal's role checks only choose screens; the API decides access on every call.
 - `packages/policy` is the pure corridor policy engine (default-deny). `apps/api/src/policy-store.ts` loads a FRESH snapshot;
   `payments.ts` runs it at create/quote and again before PAYOUT_INSTRUCTED. Never cache a snapshot across those points.
 - Maker-checker, R5 (verified + screened), R2 (stablecoin) and R4 are re-enforced by triggers in `0003_organisations_policy.sql`.

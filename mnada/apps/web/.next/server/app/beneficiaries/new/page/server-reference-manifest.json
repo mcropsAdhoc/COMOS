@@ -1,0 +1,15 @@
+{
+  "node": {
+    "40d8d3072795cd2f73db93c9ba7d2cc861f0da384a": {
+      "workers": {
+        "app/beneficiaries/new/page": {
+          "moduleId": 13056,
+          "async": false
+        }
+      },
+      "exportedName": "addBeneficiaryAction",
+      "filename": "apps/web/src/app/beneficiaries/actions.ts"
+    }
+  },
+  "edge": {}
+}

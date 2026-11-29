@@ -2,7 +2,7 @@
 
 Instant B2B cross-border settlement orchestration for East Africa. Working name; internal code name only.
 
-**Status: Milestone 4 (netting, residual settlement, statement reconciliation, exception queue). Simulators only (R8). Not a bank, wallet or licensed provider (R7).**
+**Status: Milestone 5 (portal and operations console, tested in a real browser). Simulators only (R8). Not a bank, wallet or licensed provider (R7).**
 No partner, licence or regulator approval is in place, and no part of this code may handle real money.
 
 Read `docs/BUILD_PLAN.md` first, then `CLAUDE.md`.
@@ -85,7 +85,34 @@ npm run check         # lint + typecheck + tests (what CI runs)
 | Two-person partner settlement accounts and fee changes over HTTP | `partner-accounts.ts`, `fees.ts` |
 | Least-privilege database roles for tenants and staff | `0005_netting_reconciliation.sql` |
 
+## What M5 adds
+
+| Piece | Where |
+|---|---|
+| Business portal: payments, quotes and approval, status timeline, recipients, statements with CSV | `apps/web` |
+| Operations, compliance and admin console: exceptions, holds, onboarding and KYB, netting, reconciliation, two-person admin | `apps/web/src/app/console` |
+| Real OIDC authorization-code + PKCE sign-in, with a development-only identity provider that enforces the second factor | `apps/web/src/lib/oidc.ts`, `apps/api/src/dev-idp.ts` |
+| Works with JavaScript off; small-screen and slow-network budgets enforced by tests | `tests/e2e` |
+| R7 enforced by source scan and by scanning every page the browser visits | `apps/web/src/copy.test.ts`, `tests/e2e` |
+
+## Running it
+
+```bash
+npm install
+npm run db:migrate && npm run db:seed                 # needs DATABASE_URL
+npm run up                                            # API, worker, identity provider (simulator mode) and portal
+# portal: http://localhost:3001   sign-in: http://localhost:8081 (any user id; staff roles need the code 000000)
+npm run e2e                                           # builds the portal, starts everything in one process, drives Chromium
+```
+
 ## Demo script
+
+M5 demo: `npm run e2e` follows one business from onboarding (created by operations, screened and verified by compliance, users added by an
+administrator, partner account entered and confirmed by two administrators) through a payment (maker drafts and submits, a different person
+approves, the buyer pays, the partners complete it) to a downloaded CSV statement, then netting. It also holds and releases a payment, closes an
+exception, checks every screen against the wrong role, and repeats the key screens at 360px on slow 3G and with JavaScript off.
+
+Earlier demos:
 
 M4 demo: `npx vitest run apps/api/src/netting.db.test.ts apps/api/src/reconcile.db.test.ts --reporter=verbose` runs the 0%, 45% and 100% offset
 scenarios, each ending with the pools holding only fees to the minor unit, then the injected statement mismatch, the unknown partner line and

@@ -5,6 +5,7 @@ import { ZodError } from 'zod';
 import { AuthError } from './auth.js';
 import { IdempotencyConflictError } from './idempotency.js';
 import { InsufficientLiquidityError } from './ledger.js';
+import { QuoteRefusedError } from './quotes.js';
 import { LimitExceededError, MakerCheckerError, PaymentNotFoundError, PolicyDeniedError, VersionConflictError } from './payments.js';
 
 export interface ApiError { status: number; code: string; message: string; details?: unknown }
@@ -19,6 +20,11 @@ export function toApiError(err: unknown): ApiError {
   if (err instanceof LimitExceededError) return { status: 422, code: 'limit_exceeded', message: err.message };
   if (err instanceof IllegalTransitionError) return { status: 409, code: 'illegal_transition', message: err.message };
   if (err instanceof VersionConflictError || err instanceof IdempotencyConflictError) return { status: 409, code: 'conflict', message: err.message };
+  if (err instanceof QuoteRefusedError) {
+    // A refused quote is a normal answer (no rate, stale rate, short liquidity), not a fault: say why, and tell clients to retry where it may pass.
+    const transient = err.code === 'fx_unavailable' || err.code === 'fx_stale' || err.code === 'liquidity_short';
+    return { status: transient ? 503 : 422, code: 'quote_refused', message: err.message, details: { reason: err.code } };
+  }
   if (err instanceof InsufficientLiquidityError) return { status: 422, code: 'insufficient_liquidity', message: err.message };
   if (err instanceof MoneyError || err instanceof LedgerError) return { status: 400, code: 'bad_request', message: err.message };
   const pgCode = (err as { code?: unknown }).code;
