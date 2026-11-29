@@ -3,6 +3,8 @@
 Applies to residual (rebalancing) transfers whose rail is `stablecoin`. Customer payments are not routed over stablecoin in this build.
 **Exceptions that open the critical alert `exceptions_money_or_records`:** `stablecoin_stuck`, `stablecoin_depeg_in_flight`, `stablecoin_failed_no_fallback`, `paid_after_attempt_ended`. `stablecoin_depeg` and `policy_blocked` are informational: the system already acted.
 
+Alerts also show on the console's Alerts page; the go-live position is on the Readiness page.
+
 ## What the system does by itself
 - It uses stablecoin only if the flag is on, both countries hold a current two-person approval, the corridor has an approved token, both ends are licensed providers, and the token price is within `STABLECOIN_MAX_DEPEG_BPS` (default 50) of 1. The database checks the approvals again at the moment the intent is committed, before the provider is called.
 - **Anything that stops it before the call** (approval removed or lapsed, flag off, no token, provider does not support it, depeg, provider rejects) sends the transfer by the bank rail instead, with a **new idempotency key**. Nothing was sent, so nothing can be paid twice.

@@ -159,3 +159,6 @@ Stablecoin stays off at launch (flag off, no approvals, no tokens, no licensed p
 Sealed-bid auction among approved liquidity providers to execute a residual; lowest all-in debit wins; settled through the same ledger, policy and reconciliation.
 Built ahead of the plan's "legal advice first" condition on the founder's instruction, so the condition is enforced in the database instead: it cannot be switched on without a confirmed legal opinion scoped `liquidity_auction`.
 See `docs/decisions/0010-m8-liquidity-auction.md` and `docs/runbooks/liquidity-auction.md`.
+
+## What M9 adds (gap closing)
+Console pages for alerts and readiness, and conformance suites for the stablecoin rail and for liquidity providers. See `docs/decisions/0011-m9-closing-gaps.md` for what is still open.

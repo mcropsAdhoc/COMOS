@@ -4,9 +4,10 @@ import { type Session, hasAny, isBusiness } from '@/lib/session';
 
 const links = (s: Session): Array<[string, string]> => {
   if (isBusiness(s)) return [['/payments', 'Payments'], ['/payments/new', 'New payment'], ['/beneficiaries', 'Recipients'], ['/statements', 'Statements']];
-  const l: Array<[string, string]> = [['/console', 'Overview'], ['/console/payments', 'Payments'], ['/console/exceptions', 'Exceptions']];
+  const l: Array<[string, string]> = [['/console', 'Overview'], ['/console/payments', 'Payments'], ['/console/exceptions', 'Exceptions'], ['/console/alerts', 'Alerts']];
   if (hasAny(s, 'mnada_operations', 'partner_operator')) l.push(['/console/netting', 'Netting'], ['/console/reconciliation', 'Reconciliation']);
   if (hasAny(s, 'mnada_operations', 'compliance_officer', 'administrator')) l.push(['/console/organisations', 'Organisations']);
+  if (hasAny(s, 'mnada_operations', 'compliance_officer', 'administrator')) l.push(['/console/readiness', 'Readiness']);
   if (hasAny(s, 'administrator')) l.push(['/console/admin', 'Admin']);
   return l;
 };

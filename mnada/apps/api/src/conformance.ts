@@ -142,3 +142,111 @@ export async function runConformance(s: ConformanceSubject): Promise<Conformance
 export async function recordConformance(db: { query: (sql: string, p: unknown[]) => Promise<unknown> }, r: ConformanceReport): Promise<void> {
   await db.query('INSERT INTO adapter_conformance (adapter_key, suite_version, ok, details) VALUES ($1,$2,$3,$4)', [r.adapter, r.suiteVersion, r.ok, JSON.stringify({ results: r.results })]);
 }
+
+// ====================================================================== stablecoin and liquidity-provider behaviours (M9)
+// Added after M7 and M8, which were built on simulators only. A real provider that takes the stablecoin leg or bids in the auction must pass
+// these too, because the fallback to bank and the award both depend on what it answers.
+import type { LiquidityProvider, StablecoinRail } from '@mnada/adapters';
+
+export interface StablecoinSubject {
+  key: string; adapter: StablecoinRail & PayoutAdapter; token: string; debitCurrency: CurrencyCode; creditCurrency: CurrencyCode;
+  driver: {
+    settleAll(): Promise<void>;
+    /** Makes the NEXT transfer sit accepted but not yet on the chain (cancellable). Without it, 'cancelled' cannot be proven. */
+    holdNextBeforeBroadcast?(): void;
+    /** Makes the NEXT transfer fail on the chain after it was accepted. */
+    failNextOnChain?(): void;
+  };
+}
+export interface LiquiditySubject {
+  key: string; adapter: LiquidityProvider; debitCurrency: CurrencyCode; creditCurrency: CurrencyCode;
+  driver: { settleAll(): Promise<void>; declineNextBid?(): void };
+}
+
+const stableReq = (id: string, s: StablecoinSubject, amount: Money): PayoutRequest => ({
+  ...payoutReq(id, amount), purpose: 'netting_residual', rail: 'stablecoin', token: s.token, debitCurrency: s.debitCurrency,
+  beneficiary: { name: 'Creditor Partner', country: 'KE', payoutMethod: 'bank', accountDetails: { account_number: 'SETTLE-1', adapter_key: 'peer' } },
+});
+type Check2<S> = { name: string; run: (s: S) => Promise<void>; needs?: string };
+const range = () => [new Date(Date.now() - 3_600_000), new Date(Date.now() + 3_600_000)] as const;
+
+export const STABLECOIN_CHECKS: Array<Check2<StablecoinSubject>> = [
+  { name: 'lists stablecoin and its tokens in what it supports', run: async (s) => {
+    const c = s.adapter.capabilities(); must(c.rails.includes('stablecoin') && (c.tokens ?? []).includes(s.token), 'capabilities must list the stablecoin rail and the token');
+  } },
+  { name: 'quotes the token price as exact decimal text, and refuses a token it does not support', run: async (s) => {
+    const q = await s.adapter.quote(s.token);
+    must(/^\d+(\.\d+)?$/.test(q.price), `the price "${q.price}" is not plain decimal text`); must(q.token === s.token && q.asOf instanceof Date, 'a quote names its token and time');
+    let refused = false; try { await s.adapter.quote('NOT-A-TOKEN'); } catch { refused = true; }
+    must(refused, 'a quote for an unsupported token must fail, not return a price');
+  } },
+  { name: 'rejects a transfer in a token it does not support', run: async (s) => {
+    const key = uid('badtok'); const r = await s.adapter.instruct({ ...stableReq(key, s, money(1_000_000n, s.creditCurrency)), token: 'NOT-A-TOKEN' }, key);
+    must(r.kind === 'rejected', 'a wrong token must be rejected, not accepted');
+  } },
+  { name: 'a stablecoin instruction is idempotent', run: async (s) => {
+    const key = uid('sc'); const amt = money(2_000_000n, s.creditCurrency);
+    const a = await s.adapter.instruct(stableReq(key, s, amt), key); const b = await s.adapter.instruct(stableReq(key, s, amt), key);
+    must(a.kind === 'accepted' && b.kind === 'accepted' && a.externalRef === b.externalRef, 'a repeated stablecoin instruction created a second transfer');
+    await s.driver.settleAll();
+  } },
+  { name: 'cancel on something it has never seen says not_found', run: async (s) => {
+    must((await s.adapter.cancel(uid('never'))) === 'not_found', 'cancel of an unknown key must answer not_found');
+  } },
+  { name: 'cancel on a transfer that already paid says too_late, NEVER cancelled', run: async (s) => {
+    const key = uid('paid'); const r = await s.adapter.instruct(stableReq(key, s, money(3_000_000n, s.creditCurrency)), key); must(r.kind === 'accepted', 'accepted');
+    await s.driver.settleAll();
+    must((await s.adapter.status({ idempotencyKey: key })).kind === 'succeeded', 'it should have paid');
+    const c = await s.adapter.cancel(key);
+    must(c === 'too_late', `cancel of a paid transfer answered "${c}": Mnada would send the money again by bank, paying twice`);
+  } },
+  { name: 'a transfer held before the chain can be cancelled, and then it never pays', needs: 'holdNextBeforeBroadcast', run: async (s) => {
+    s.driver.holdNextBeforeBroadcast!();
+    const key = uid('held'); const r = await s.adapter.instruct(stableReq(key, s, money(4_000_000n, s.creditCurrency)), key); must(r.kind === 'accepted', 'accepted');
+    must((await s.adapter.cancel(key)) === 'cancelled', 'a transfer not yet on the chain must be cancellable');
+    await s.driver.settleAll();
+    const st = await s.adapter.status({ idempotencyKey: key }); must(st.kind === 'failed', `after a confirmed cancel the transfer must be failed, it is ${st.kind}`);
+    const [from, to] = range(); must(!(await s.adapter.statement(from, to)).some((l) => l.idempotencyKey === key), 'a cancelled transfer appears on the statement as paid');
+  } },
+  { name: 'a chain failure is reported as failed, and nothing appears on the statement', needs: 'failNextOnChain', run: async (s) => {
+    s.driver.failNextOnChain!();
+    const key = uid('chainfail'); const r = await s.adapter.instruct(stableReq(key, s, money(5_000_000n, s.creditCurrency)), key); must(r.kind === 'accepted', 'accepted');
+    await s.driver.settleAll();
+    const st = await s.adapter.status({ idempotencyKey: key }); must(st.kind === 'failed', `a reverted chain transfer must report failed, it reports ${st.kind}`);
+    const [from, to] = range(); must(!(await s.adapter.statement(from, to)).some((l) => l.idempotencyKey === key), 'a failed transfer appears on the statement as paid');
+  } },
+];
+
+const bidReq = (s: LiquiditySubject, amount = 5_000_000n) => ({ auctionId: `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`, amount: money(amount, s.creditCurrency), debitCurrency: s.debitCurrency, deadline: new Date(Date.now() + 60_000) });
+export const LIQUIDITY_CHECKS: Array<Check2<LiquiditySubject>> = [
+  { name: 'a bid is a positive all-in debit in the currency asked for, valid for some time to come', run: async (s) => {
+    const r = await s.adapter.requestBid(bidReq(s));
+    must(r.kind === 'bid', `expected a bid, got ${r.kind}`); must(r.debit.currency === s.debitCurrency && r.debit.amount > 0n, 'a bid must be a positive amount in the requested debit currency');
+    must(r.validUntil.getTime() > Date.now(), 'a bid must be valid beyond now'); must(r.providerRef.length > 0, 'a bid carries the provider\'s reference');
+  } },
+  { name: 'declining is an answer (no_bid), not an error', needs: 'declineNextBid', run: async (s) => {
+    s.driver.declineNextBid!(); const r = await s.adapter.requestBid(bidReq(s)); must(r.kind === 'no_bid', 'a provider with no appetite must answer no_bid');
+  } },
+  { name: 'executes at exactly the debit it agreed: the debtor is debited that amount, to the minor unit, and the statement agrees', run: async (s) => {
+    const key = uid('lp'); const credit = money(6_000_000n, s.creditCurrency); const agreed = money(1_234_567n, s.debitCurrency);
+    const r = await s.adapter.instruct({ ...payoutReq(key, credit), purpose: 'netting_residual', rail: 'bank', debitCurrency: s.debitCurrency, agreedDebit: agreed, fundingPartner: 'debtor-partner',
+      beneficiary: { name: 'Creditor Partner', country: 'KE', payoutMethod: 'bank', accountDetails: { account_number: 'SETTLE-1', adapter_key: 'peer' } } }, key);
+    must(r.kind === 'accepted', 'accepted'); await s.driver.settleAll();
+    const st = await s.adapter.status({ idempotencyKey: key });
+    must(st.kind === 'succeeded' && st.amount.amount === credit.amount, 'the creditor must receive exactly what it is owed');
+    must(!!st.debited && st.debited.amount === agreed.amount && st.debited.currency === agreed.currency, `the provider debited ${st.debited?.amount} instead of the agreed ${agreed.amount}`);
+    const [from, to] = range(); const line = (await s.adapter.statement(from, to)).find((l) => l.idempotencyKey === key);
+    must(!!line && line.amount.amount === agreed.amount, 'the statement must show the agreed debit');
+  } },
+];
+
+async function runList<S>(name: string, subject: S, checks: Array<Check2<S>>, driverOf: (s: S) => object): Promise<ConformanceReport> {
+  const results: CheckResult[] = [];
+  for (const c of checks) {
+    if (c.needs && !(c.needs in driverOf(subject))) { results.push({ name: c.name, ok: false, error: `the sandbox driver cannot ${c.needs}: this behaviour cannot be proven` }); continue; }
+    try { await c.run(subject); results.push({ name: c.name, ok: true }); } catch (e) { results.push({ name: c.name, ok: false, error: e instanceof Error ? e.message : String(e) }); }
+  }
+  return { adapter: name, suiteVersion: CONFORMANCE_VERSION, ok: results.every((r) => r.ok), results };
+}
+export const runStablecoinConformance = (s: StablecoinSubject) => runList(s.key, s, STABLECOIN_CHECKS, (x) => x.driver);
+export const runLiquidityConformance = (s: LiquiditySubject) => runList(s.key, s, LIQUIDITY_CHECKS, (x) => x.driver);

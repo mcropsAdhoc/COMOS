@@ -17,4 +17,7 @@
 8. Go-live needs three distinct written sign-offs (readiness gate). This build can never report itself ready: live mode does not exist (R8).
 
 ## If the partner will also run the stablecoin leg
-Everything above applies, plus: the partner must be a licensed provider in its country, list `stablecoin` and its tokens in its capabilities, answer `quote(token)`, and support `cancel(key)` with an honest answer: *cancelled* only when it will never execute. A provider that cannot say "too late" truthfully cannot be used, because the fallback to bank depends on that answer. See `docs/runbooks/stablecoin.md`. No real provider adapter exists yet, and the conformance suite does not yet cover `cancel` and `quote`: add those checks before the first real adapter.
+Everything above applies, plus: the partner must be a licensed provider in its country, list `stablecoin` and its tokens in its capabilities, answer `quote(token)`, and support `cancel(key)` with an honest answer: *cancelled* only when it will never execute. A provider that cannot say "too late" truthfully cannot be used, because the fallback to bank depends on that answer. See `docs/runbooks/stablecoin.md`. No real provider adapter exists yet. `runStablecoinConformance` covers `quote`, `cancel` (including that a paid transfer answers *too late*, never *cancelled*) and chain failure.
+
+## If the partner will bid in the liquidity auction
+It must also pass `runLiquidityConformance`: bids in the requested currency and valid into the future, answers `no_bid` instead of failing, and executes at exactly the debit it agreed. A sandbox that cannot simulate a declined bid, a held transfer or a chain failure fails those checks rather than skipping them.

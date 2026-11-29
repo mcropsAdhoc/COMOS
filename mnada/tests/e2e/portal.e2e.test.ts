@@ -214,6 +214,20 @@ describe('the portal and console, in a real browser, against the real API and si
       expect(await ops.innerText('main')).toMatch(/Open exceptions/);
       expect(await ops.innerText('main')).toContain('Payments by status');
     });
+
+    it('the alerts and readiness pages show what needs a person, and say plainly that this build is not ready for live money', async () => {
+      const ops = await as({ sub: 'ops-1', roles: ['mnada_operations'] });
+      await ops.goto('/console/alerts');
+      expect(await ops.innerText('main')).toMatch(/Alerts/); expect(await ops.innerText('main')).toContain('Recently resolved');
+      await ops.goto('/console/readiness');
+      const text = await ops.innerText('main');
+      expect(text).toContain('Not ready'); expect(text).toMatch(/simulators/);
+      expect(text).toMatch(/Not possible in this build/);                       // live mode does not exist
+      expect(text).not.toMatch(/ready for live money\s*[:.]?\s*yes/i);
+      const maker = await as({ sub: 'maker-1', roles: ['business_maker'], org: orgId });
+      await maker.goto('/console/readiness');
+      expect(await maker.innerText('main')).not.toContain('Not possible in this build');   // closed to businesses
+    });
   });
 
   // ================================================================ who can see what

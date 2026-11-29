@@ -115,6 +115,8 @@ export class SimulatedPartner implements PayoutAdapter, CollectionAdapter, Stabl
   // ------------------------------------------------------------ stablecoin leg (M7)
   /** Test control: this partner is a provider for the given testnet token. */
   enableStablecoin(token: string): this { this.stablecoinToken = token; return this; }
+  /** Test control for the conformance suite: the next bid request is declined. */
+  declineNextBid(): void { this.bidScript.push('no_bid'); }
   nextChain(...b: ChainBehaviour[]): this { this.chainScript.push(...b); return this; }
   /** Test control: the token's market price (decimal string). */
   setPeg(price: string): this { this.peg = price; return this; }
