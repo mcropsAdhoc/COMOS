@@ -1,3 +1,0 @@
-module.exports=[95591,a=>{"use strict";var b=a.i(87924);a.s(["default",0,function({reset:a}){return(0,b.jsxs)("main",{className:"wrap",style:{padding:"1rem"},children:[(0,b.jsx)("h1",{children:"Something went wrong"}),(0,b.jsx)("p",{className:"flash err",role:"alert",children:"We could not show this page. Nothing was changed by viewing it."}),(0,b.jsxs)("p",{children:[(0,b.jsx)("button",{onClick:a,children:"Try again"})," ",(0,b.jsx)("a",{className:"btn secondary",href:"/",children:"Home"})]})]})}])}];
-
-//# sourceMappingURL=apps_web_src_app_error_tsx_1dn8_l6eb8tzs._.js.map
