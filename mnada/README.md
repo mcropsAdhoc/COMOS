@@ -2,7 +2,7 @@
 
 Instant B2B cross-border settlement orchestration for East Africa. Working name; internal code name only.
 
-**Status: Milestone 3 (quotes, pools, and Uganda -> Kenya settlement end to end on simulators). Simulators only (R8). Not a bank, wallet or licensed provider (R7).**
+**Status: Milestone 4 (netting, residual settlement, statement reconciliation, exception queue). Simulators only (R8). Not a bank, wallet or licensed provider (R7).**
 No partner, licence or regulator approval is in place, and no part of this code may handle real money.
 
 Read `docs/BUILD_PLAN.md` first, then `CLAUDE.md`.
@@ -73,7 +73,25 @@ npm run check         # lint + typecheck + tests (what CI runs)
 | Ops exception queue (table; screens come in M5) | `ops_exception` |
 | Worker: outbox messages drive each next step; sweeps handle timers, polls, queued liquidity | `worker-main.ts` |
 
+## What M4 adds
+
+| Piece | Where |
+|---|---|
+| Netting maths: offset = min of the two directions at locked rates, residual = the rest; works at 0% | `packages/netting` |
+| Netting runs per partner pair; each payment netted once; closing journal tracks FX differences in their own account | `netting.ts` |
+| Residual transfer: route by policy then cost (R2/R3 again), FX-move review, crash-safe, unknown never re-sent | `netting.ts` |
+| Statement import (idempotent) and matching to the minor unit; unknown, differing, missing and ahead-of-ledger lines; position breaks | `statements.ts` |
+| Exception queue (cursor-paginated, resolvable with a reason); `RECONCILED` only when collection and payout both matched | `exceptions.ts` |
+| Two-person partner settlement accounts and fee changes over HTTP | `partner-accounts.ts`, `fees.ts` |
+| Least-privilege database roles for tenants and staff | `0005_netting_reconciliation.sql` |
+
 ## Demo script
+
+M4 demo: `npx vitest run apps/api/src/netting.db.test.ts apps/api/src/reconcile.db.test.ts --reporter=verbose` runs the 0%, 45% and 100% offset
+scenarios, each ending with the pools holding only fees to the minor unit, then the injected statement mismatch, the unknown partner line and
+the missing line. `docs/decisions/0006-m4-netting-reconciliation.md` explains the accounting.
+
+Earlier demos:
 
 M3 demo: `npx vitest run apps/api/src/settlement.db.test.ts --reporter=verbose` runs Uganda -> Kenya end to end, then each failure scenario.
 `docs/decisions/0005-m3-settlement.md` shows the ledger postings for one payment.

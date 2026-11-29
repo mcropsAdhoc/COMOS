@@ -91,17 +91,16 @@ async function auditDenial(db: Db, actor: Actor, entityId: string, stage: string
   })).catch(() => undefined);
 }
 
-async function memberLimit(tx: pg.PoolClient, userId: string, organisationId: string, role: 'business_maker' | 'business_approver'): Promise<{ amount: bigint; currency: string } | null> {
-  const r = await tx.query<{ payment_limit: string | null; limit_currency: string | null }>(
-    'SELECT payment_limit, limit_currency FROM membership WHERE user_id=$1 AND organisation_id=$2 AND role=$3', [userId, organisationId, role]);
-  if (!r.rows[0]) throw new AuthError(403, `no ${role} membership in this organisation`);
-  return r.rows[0].payment_limit === null ? null : { amount: BigInt(r.rows[0].payment_limit), currency: r.rows[0].limit_currency!.trim() };
+async function memberLimit(tx: pg.PoolClient, userId: string, organisationId: string, role: 'business_maker' | 'business_approver', currency: string): Promise<{ amount: bigint; currency: string } | null> {
+  const m = await tx.query<{ id: string }>('SELECT id FROM membership WHERE user_id=$1 AND organisation_id=$2 AND role=$3', [userId, organisationId, role]);
+  if (!m.rows[0]) throw new AuthError(403, `no ${role} membership in this organisation`);
+  const l = await tx.query<{ amount: string }>('SELECT amount FROM membership_limit WHERE membership_id=$1 AND currency=$2', [m.rows[0].id, currency]);
+  return l.rows[0] ? { amount: BigInt(l.rows[0].amount), currency } : null;
 }
 
 /** No limit recorded means no authority: a limit must be set explicitly, in the payment's currency. */
 function withinLimit(limit: { amount: bigint; currency: string } | null, amount: Money, what: string): void {
-  if (!limit) throw new LimitExceededError(`no ${what} limit is set for this user`);
-  if (limit.currency !== amount.currency) throw new LimitExceededError(`${what} limit is in ${limit.currency}, payment is in ${amount.currency}`);
+  if (!limit) throw new LimitExceededError(`no ${what} limit is set for this user in ${amount.currency}`);
   if (amount.amount > limit.amount) throw new LimitExceededError(`amount exceeds the ${what} limit`);
 }
 
@@ -126,7 +125,7 @@ export async function createPayment(db: Db, req: CreatePaymentRequest): Promise<
     return await idempotent(db, `payment.create:${req.organisationId}`, req.idempotencyKey,
       { b: req.beneficiaryId, a: toJson(req.amount), s: req.sourceCountry, d: req.destinationCountry, r: req.rail, u: actor.id },
       async (tx) => {
-        withinLimit(await memberLimit(tx, actor.id, req.organisationId, 'business_maker'), req.amount, 'maker');
+        withinLimit(await memberLimit(tx, actor.id, req.organisationId, 'business_maker', req.amount.currency), req.amount, 'maker');
         // R2/R3: checked before anything is written, so the caller gets the reasons rather than a bare constraint error.
         const decision = await policyGate(tx, req, req.now ?? new Date());
         const r = await tx.query<Row>(
@@ -230,7 +229,7 @@ export async function approvePayment(db: Db, principal: Principal, req: { paymen
     if (!cur.rows[0]) throw new PaymentNotFoundError(req.paymentId); // also what another tenant's payment looks like
     const p = view(cur.rows[0]);
     if (p.makerId === actor.id) throw new MakerCheckerError('the maker cannot approve their own payment');
-    withinLimit(await memberLimit(tx, actor.id, p.organisationId, 'business_approver'), money(BigInt(p.amount.amount), p.amount.currency), 'approver');
+    withinLimit(await memberLimit(tx, actor.id, p.organisationId, 'business_approver', p.amount.currency), money(BigInt(p.amount.amount), p.amount.currency), 'approver');
     return applyTransition(tx, { paymentId: p.id, to: 'APPROVED', actor, idempotencyKey: req.idempotencyKey, approverId: actor.id, ...(req.now ? { now: req.now } : {}) });
   }, scope);
 }

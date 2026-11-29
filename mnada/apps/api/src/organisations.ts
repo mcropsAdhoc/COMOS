@@ -63,6 +63,9 @@ export interface MembershipInput {
   userId: string;
   organisationId: string | null;
   role: 'business_maker' | 'business_approver' | 'partner_operator' | 'mnada_operations' | 'compliance_officer' | 'administrator';
+  /** One limit per currency. A currency with no limit means no authority in that currency. */
+  paymentLimits?: Array<{ amount: bigint; currency: CurrencyCode }>;
+  /** Shorthand for a single limit. */
   paymentLimit?: { amount: bigint; currency: CurrencyCode };
 }
 
@@ -72,8 +75,10 @@ export async function addMembership(db: Db, p: Principal, m: MembershipInput): P
   return withTransaction(db, async (tx) => {
     await tx.query('INSERT INTO app_user (id) VALUES ($1) ON CONFLICT DO NOTHING', [m.userId]);
     const r = await tx.query<{ id: string }>(
-      `INSERT INTO membership (user_id, organisation_id, role, payment_limit, limit_currency) VALUES ($1,$2,$3,$4,$5) RETURNING id`,
-      [m.userId, m.organisationId, m.role, m.paymentLimit?.amount.toString() ?? null, m.paymentLimit?.currency ?? null]);
+      `INSERT INTO membership (user_id, organisation_id, role) VALUES ($1,$2,$3) RETURNING id`, [m.userId, m.organisationId, m.role]);
+    for (const l of [...(m.paymentLimits ?? []), ...(m.paymentLimit ? [m.paymentLimit] : [])]) {
+      await tx.query('INSERT INTO membership_limit (membership_id, currency, amount) VALUES ($1,$2,$3)', [r.rows[0]!.id, l.currency, l.amount.toString()]);
+    }
     await appendAudit(tx, { actorId: p.userId, actorRole: 'administrator', action: 'membership.granted', entityType: 'membership', entityId: r.rows[0]!.id, payload: { role: m.role, organisationId: m.organisationId } });
     return r.rows[0]!.id;
   }, { kind: 'staff' });

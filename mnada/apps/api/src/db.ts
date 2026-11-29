@@ -20,7 +20,8 @@ export async function withTransaction<T>(db: Db, fn: (tx: pg.PoolClient) => Prom
   try {
     await client.query('BEGIN');
     if (scope) {
-      await client.query('SET LOCAL ROLE mnada_app');
+      // Tenants run as the minimal role; staff as a broader one. Neither can do what the connecting (owner) role can.
+      await client.query(scope.kind === 'tenant' ? 'SET LOCAL ROLE mnada_app' : 'SET LOCAL ROLE mnada_staff');
       await client.query("SELECT set_config('app.scope', $1, true), set_config('app.org_id', $2, true)",
         [scope.kind, scope.kind === 'tenant' ? scope.organisationId : '']);
     }

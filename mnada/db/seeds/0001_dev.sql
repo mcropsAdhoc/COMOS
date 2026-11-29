@@ -24,3 +24,7 @@ ON CONFLICT DO NOTHING;
 INSERT INTO fee_schedule (bps, valid_from, entered_by, confirmed_by, confirmed_at)
 SELECT 35, '2026-01-01', 'seed-entered', 'seed-confirmed', now()
  WHERE NOT EXISTS (SELECT 1 FROM fee_schedule WHERE source_country IS NULL);
+
+-- Residual transfer routes and their cost (configuration). Whether a rail may be USED is decided by the policy engine, not by this table:
+-- stablecoin is listed here only so it competes on cost IF policy ever allows it; on seed data it never does.
+INSERT INTO rail_cost (rail, bps, fixed) VALUES ('bank', 25, 0), ('papss', 10, 0), ('stablecoin', 5, 0) ON CONFLICT DO NOTHING;

@@ -87,7 +87,8 @@ describe.skipIf(!TEST_DB_URL)('HTTP API (v1)', () => {
     await call('POST', `/v1/payments/${created.id}/submit`, await maker(), undefined, uniq('i'));
     await transitionPayment(db, { paymentId: created.id, to: 'SCREENING', actor: { id: 'system', role: 'mnada_operations' }, idempotencyKey: uniq('t') });
     await quoteIt(db, created.id);
-    await db.query("INSERT INTO membership (user_id, organisation_id, role, payment_limit, limit_currency) VALUES ($1,$2,'business_approver',1000000,'UGX')", [w.maker.userId, w.orgId]);
+    const m = await db.query("INSERT INTO membership (user_id, organisation_id, role) VALUES ($1,$2,'business_approver') RETURNING id", [w.maker.userId, w.orgId]);
+    await db.query("INSERT INTO membership_limit (membership_id, currency, amount) VALUES ($1,'UGX',1000000)", [m.rows[0].id]);
     const both = await token(w.maker.userId, ['business_maker', 'business_approver'], w.orgId);
     const r = await call('POST', `/v1/payments/${created.id}/approve`, both, undefined, uniq('i'));
     expect(r.statusCode).toBe(403);

@@ -3,7 +3,7 @@ import type {
   AdapterResult, AdapterStatus, Capabilities, CollectionAdapter, CollectionRequest, PayoutAdapter, PayoutRequest,
   RefundRequest, StatementLine, StatusQuery, WebhookEvent, WebhookEventType,
 } from '@mnada/adapters';
-import { type CurrencyCode, type Money, money } from '@mnada/shared';
+import { type CurrencyCode, decimalsOf, type Money, money } from '@mnada/shared';
 
 export class SimulatedTimeout extends Error {
   constructor() { super('partner call timed out (simulated)'); this.name = 'SimulatedTimeout'; }
@@ -24,10 +24,13 @@ export type Behaviour =
 
 interface Record_ {
   idempotencyKey: string;
-  kind: 'payout' | 'collection' | 'refund';
+  kind: 'payout' | 'collection' | 'refund' | 'residual' | 'credit';
   externalRef: string;
   amount: Money;
   settledAmount: Money | null;
+  /** For residual transfers: what the sender was debited, in its own currency. */
+  debited?: Money;
+  peerKey?: string;
   state: 'pending' | 'succeeded' | 'failed';
   failReason?: string;
   statementAmount?: Money;
@@ -48,9 +51,14 @@ export class SimulatedPartner implements PayoutAdapter, CollectionAdapter {
   private readonly instance = randomBytes(3).toString('hex'); // real partner references are globally unique; so are ours
   private events: SignedWebhook[] = [];
   /** Counts of how many times each operation actually moved money at the partner (for double-pay assertions). */
-  readonly moved = { payout: 0, collection: 0, refund: 0 };
+  readonly moved = { payout: 0, collection: 0, refund: 0, residual: 0 };
   /** How many times each operation was CALLED (including repeats and timeouts), and what the partner was sent. */
-  readonly calls = { payout: 0, collection: 0, refund: 0 };
+  readonly calls = { payout: 0, collection: 0, refund: 0, residual: 0 };
+  /** Registry hook so a residual sent by this partner is credited to the receiving partner. */
+  peer: (adapterKey: string) => SimulatedPartner | undefined = () => undefined;
+  private settlementRates = new Map<string, string>([['UGX>KES', '0.0345'], ['KES>UGX', '28.9']]);
+  private injected: StatementLine[] = [];
+  private hidden = new Set<string>();
   readonly payoutRequests: PayoutRequest[] = [];
   clock: () => Date = () => new Date();
 
@@ -63,7 +71,12 @@ export class SimulatedPartner implements PayoutAdapter, CollectionAdapter {
 
   // ------------------------------------------------------------ operations
   async instruct(req: PayoutRequest, idempotencyKey: string): Promise<AdapterResult> {
-    this.calls.payout++; this.payoutRequests.push(req);
+    this.payoutRequests.push(req);
+    if (req.purpose === 'netting_residual') {
+      this.calls.residual++;
+      return this.run('residual', req.amount, idempotencyKey, false, req);
+    }
+    this.calls.payout++;
     return this.run('payout', req.amount, idempotencyKey);
   }
   async createCollection(req: CollectionRequest, idempotencyKey: string): Promise<AdapterResult> {
@@ -76,7 +89,7 @@ export class SimulatedPartner implements PayoutAdapter, CollectionAdapter {
     return this.run('refund', req.amount, idempotencyKey);
   }
 
-  private async run(kind: Record_['kind'], amount: Money, key: string, collection = false): Promise<AdapterResult> {
+  private async run(kind: Record_['kind'], amount: Money, key: string, collection = false, req?: PayoutRequest): Promise<AdapterResult> {
     const existing = this.records.get(key);
     if (existing) return { kind: 'accepted', externalRef: existing.externalRef }; // idempotent replay: same answer, no second movement
     const b = this.script.shift() ?? 'success';
@@ -85,7 +98,12 @@ export class SimulatedPartner implements PayoutAdapter, CollectionAdapter {
     const externalRef = `${this.adapterKey}-${kind}-${this.instance}-${++this.refSeq}`;
     const rec: Record_ = { idempotencyKey: key, kind, externalRef, amount, settledAmount: null, state: 'pending', occurredAt: this.clock() };
     this.records.set(key, rec); this.byRef.set(externalRef, rec);
-    this.moved[kind]++;
+    if (kind === 'payout' || kind === 'collection' || kind === 'refund' || kind === 'residual') this.moved[kind]++;
+    if (req?.purpose === 'netting_residual') {
+      const peerKey = req.beneficiary.accountDetails.adapter_key;
+      if (peerKey) rec.peerKey = peerKey;
+      rec.debited = this.convertDebit(amount, req.debitCurrency ?? amount.currency);
+    }
     if (collection) { // a collection settles when the buyer pays: see buyerPays()
       if (b === 'timeout_after') throw new SimulatedTimeout(); // created at the partner, but our response was lost
       return { kind: 'accepted', externalRef };
@@ -104,13 +122,39 @@ export class SimulatedPartner implements PayoutAdapter, CollectionAdapter {
   settleAll(outcome: 'succeeded' | 'failed' = 'succeeded'): void {
     for (const rec of this.records.values()) if (rec.state === 'pending' && rec.kind !== 'collection') this.settle(rec, 1, outcome);
   }
+  /** The partner converts at ITS rate at execution time: debit = credit / rate, rounded up, in the sender's currency. */
+  private convertDebit(credit: Money, debitCurrency: CurrencyCode): Money {
+    if (debitCurrency === credit.currency) return credit;
+    const rate = this.settlementRates.get(`${debitCurrency}>${credit.currency}`);
+    if (!rate) throw new Error(`no simulated settlement rate ${debitCurrency}>${credit.currency}`);
+    const [whole = '0', frac = ''] = rate.split('.');
+    const num = BigInt(whole + frac) * 10n ** BigInt(decimalsOf(credit.currency));
+    const den = 10n ** BigInt(frac.length) * 10n ** BigInt(decimalsOf(debitCurrency));
+    return money((credit.amount * den + num - 1n) / num, debitCurrency);
+  }
+  /** Test control: the rate this partner will convert at when the transfer executes. */
+  setSettlementRate(from: CurrencyCode, to: CurrencyCode, rate: string): void { this.settlementRates.set(`${from}>${to}`, rate); }
+
   private settle(rec: Record_, copies = 1, outcome: 'succeeded' | 'failed' = 'succeeded'): void {
     rec.state = outcome;
+    if (outcome === 'succeeded' && rec.kind === 'residual' && rec.peerKey) {
+      this.peer(rec.peerKey)?.receiveCredit(`${rec.externalRef}:credit`, rec.settledAmount ?? rec.amount);
+    }
     if (outcome === 'failed') rec.failReason = 'simulated failure';
     rec.settledAmount ??= rec.amount;
     const type: WebhookEventType = outcome === 'failed' ? 'payout.failed' : rec.kind === 'refund' ? 'refund.succeeded' : 'payout.succeeded';
     for (let i = 0; i < copies; i++) this.emit({ eventId: `${rec.externalRef}:${type}`, type, externalRef: rec.externalRef, amount: rec.settledAmount, occurredAt: this.clock(), sequence: ++this.seq });
   }
+
+  /** This partner is credited by another partner's residual transfer (an incoming line on its statement). */
+  receiveCredit(externalRef: string, amount: Money): void {
+    const rec: Record_ = { idempotencyKey: externalRef, kind: 'credit', externalRef, amount, settledAmount: amount, state: 'succeeded', occurredAt: this.clock() };
+    this.records.set(externalRef, rec); this.byRef.set(externalRef, rec);
+  }
+  /** For tests: the partner's statement leaves out something it did process. */
+  hideFromStatement(externalRef: string): void { this.hidden.add(externalRef); }
+  /** For tests: a line on the partner's statement that Mnada never instructed (scenario 9). */
+  injectStatementLine(line: StatementLine): void { this.injected.push(line); }
 
   /** Simulates the buyer paying into the collection account (any amount, any time). */
   buyerPays(externalRef: string, amount: Money, copies = 1): void {
@@ -129,14 +173,17 @@ export class SimulatedPartner implements PayoutAdapter, CollectionAdapter {
     if (!rec) return { kind: 'not_found' };
     if (rec.state === 'pending') return { kind: 'pending' };
     if (rec.state === 'failed') return { kind: 'failed', reason: rec.failReason ?? 'failed' };
-    return { kind: 'succeeded', amount: rec.settledAmount ?? rec.amount, externalRef: rec.externalRef };
+    return { kind: 'succeeded', amount: rec.settledAmount ?? rec.amount, externalRef: rec.externalRef, ...(rec.debited ? { debited: rec.debited } : {}) };
   }
 
   async statement(from: Date, to: Date): Promise<StatementLine[]> {
-    return [...this.records.values()].filter((r) => r.state === 'succeeded' && r.occurredAt >= from && r.occurredAt <= to).map((r) => ({
-      externalRef: r.externalRef, idempotencyKey: r.idempotencyKey, direction: r.kind === 'collection' ? 'in' : 'out',
-      amount: r.statementAmount ?? r.settledAmount ?? r.amount, occurredAt: r.occurredAt, description: `${r.kind} ${r.idempotencyKey}`,
+    const lines = [...this.records.values()].filter((r) => r.state === 'succeeded' && !this.hidden.has(r.externalRef) && r.occurredAt >= from && r.occurredAt <= to).map((r): StatementLine => ({
+      externalRef: r.externalRef, idempotencyKey: r.idempotencyKey, direction: r.kind === 'collection' || r.kind === 'credit' ? 'in' : 'out',
+      // A residual's statement line is the sender's DEBIT, in the sender's currency.
+      amount: r.statementAmount ?? (r.kind === 'residual' && r.debited ? r.debited : r.settledAmount ?? r.amount),
+      occurredAt: r.occurredAt, description: `${r.kind} ${r.idempotencyKey}`,
     }));
+    return [...lines, ...this.injected.filter((l) => l.occurredAt >= from && l.occurredAt <= to)];
   }
 
   // ------------------------------------------------------------ webhooks
@@ -165,7 +212,7 @@ export class SimulatedRegistry {
   private partners = new Map<string, SimulatedPartner>();
   get(adapterKey: string): SimulatedPartner {
     let p = this.partners.get(adapterKey);
-    if (!p) { p = new SimulatedPartner(adapterKey); this.partners.set(adapterKey, p); }
+    if (!p) { p = new SimulatedPartner(adapterKey); p.peer = (k) => this.get(k); this.partners.set(adapterKey, p); }
     return p;
   }
   payout(k: string): PayoutAdapter { return this.get(k); }

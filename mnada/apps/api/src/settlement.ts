@@ -12,6 +12,7 @@ import { consumeReservation, InsufficientLiquidityError, postJournal, releaseRes
 import { applyTransition, getPayment, PolicyDeniedError, recordFundsReceived, type PaymentView } from './payments.js';
 import { loadQuote, quotePayment, QuoteRefusedError, type QuoteView } from './quotes.js';
 import { screenSubject } from './screening.js';
+import { settleResiduals } from './netting.js';
 
 export interface SettlementDeps {
   db: Db;
@@ -23,6 +24,8 @@ export interface SettlementDeps {
   quoteTtlSeconds?: number;
   reservationTtlSeconds?: number;
   maxRateAgeSeconds?: number;
+  /** A residual transfer is parked for review if the currency moves more than this since netting (default 100 bps). */
+  fxToleranceBps?: number;
   /** Test seam: called at named points right after a commit and before an external call, so a test can simulate a crash there. */
   hook?: (point: 'after-collection-commit' | 'after-instruct-commit') => void;
 }
@@ -490,7 +493,14 @@ async function applyStoredEvent(d: SettlementDeps, adapterKey: string, ev: Webho
       } else {
         const kind = ev.type === 'refund.succeeded' ? 'refund' : 'payout';
         const row = (await tx.query(`SELECT ${TCOLS}, payment_id FROM rail_transfer WHERE adapter_key=$1 AND external_ref=$2 AND kind=$3 FOR UPDATE`, [adapterKey, ev.externalRef, kind])).rows[0];
-        if (!row) throw new DeferredError('transfer not recorded yet');
+        if (!row) {
+          // A netting residual transfer between partners is not a payment's transfer. Its webhook is only a hint that it
+          // has moved: finality (and the amount the sender was debited) comes from asking the partner (resolveResidual).
+          const residual = await tx.query("SELECT 1 FROM settlement_transfer WHERE debtor_adapter=$1 AND external_ref=$2", [adapterKey, ev.externalRef]);
+          if (!residual.rowCount) throw new DeferredError('transfer not recorded yet');
+          await tx.query('UPDATE webhook_event SET processed_at = now() WHERE adapter_key=$1 AND event_id=$2', [adapterKey, ev.eventId]);
+          return;
+        }
         const tr = toTransfer(row); const paymentId = row.payment_id as string;
         if (tr.state === 'succeeded' || tr.state === 'failed') {
           const agrees = (tr.state === 'succeeded') === (ev.type !== 'payout.failed');
@@ -540,6 +550,8 @@ export async function sweep(d: SettlementDeps, opts: { only?: readonly string[] 
   const due = await d.db.query<{ id: string }>('SELECT id FROM payment WHERE state = ANY($1) AND ($2::uuid[] IS NULL OR id = ANY($2::uuid[])) ORDER BY COALESCE(funded_at, created_at), id', [ACTIVE, only]);
   let advanced = 0;
   for (const row of due.rows) { const r = await advance(d, row.id).catch(() => null); if (r?.progressed) advanced++; }
+  // 4. Move netting residuals along (plan, instruct, resolve). Never part of a customer payment's path.
+  if (!only) await settleResiduals(d).catch(() => 0);
   return { advanced, reservationsReleased: lapsed.rowCount ?? 0, webhooksApplied };
 }
 

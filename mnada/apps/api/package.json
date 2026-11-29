@@ -19,6 +19,7 @@
     "@mnada/ledger": "*",
     "@mnada/policy": "*",
     "@mnada/adapters": "*",
-    "@mnada/simulators": "*"
+    "@mnada/simulators": "*",
+    "@mnada/netting": "*"
   }
 }

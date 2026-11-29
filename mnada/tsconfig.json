@@ -11,6 +11,9 @@
       "path": "packages/ledger"
     },
     {
+      "path": "packages/netting"
+    },
+    {
       "path": "packages/policy"
     },
     {

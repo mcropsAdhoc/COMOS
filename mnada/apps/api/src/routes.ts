@@ -11,6 +11,11 @@ import { createOrganisation, setKybStatus } from './organisations.js';
 import { approvePayment, createPayment, getPaymentAs, transitionPaymentAs } from './payments.js';
 import { loadQuote } from './quotes.js';
 import { handleWebhook, type SettlementDeps } from './settlement.js';
+import { listExceptions, resolveException } from './exceptions.js';
+import { runNetting } from './netting.js';
+import { reconcileStatements } from './statements.js';
+import { confirmFee, enterFee } from './fees.js';
+import { confirmPartnerAccount, enterPartnerAccount } from './partner-accounts.js';
 import { withTransaction } from './db.js';
 import { scopeFor } from './authz.js';
 
@@ -110,8 +115,60 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     body: z.object({ country, rail: z.enum(RAILS as unknown as [string, ...string[]]), reference: z.string().min(1), evidenceFile: z.string().min(1), validFrom: z.coerce.date(), validTo: z.coerce.date() }) },
   async (_req, body, p) => ({ status: 201, data: { id: await enterApproval(db, p, { ...body, rail: body.rail as never }), status: 'awaiting_confirmation' } }));
 
+  route({ method: 'POST', path: '/v1/admin/partner-accounts', summary: 'Enter a partner settlement account (step 1 of 2; details are encrypted)', roles: ['administrator'], write: true,
+    body: z.object({ adapterKey: z.string().regex(/^[a-z0-9-]{1,64}$/), currency: z.enum(CURRENCY_CODES as [string, ...string[]]), details: z.record(z.string(), z.string().max(200)) }) },
+  async (_req, body, p) => ({ status: 201, data: { id: await enterPartnerAccount(db, deps.fieldKeys, p, { ...body, currency: body.currency as never }), status: 'awaiting_confirmation' } }));
+  route({ method: 'POST', path: '/v1/admin/partner-accounts/:id/confirm', summary: 'Confirm a partner settlement account (step 2 of 2, a different administrator)', roles: ['administrator'], write: true },
+  async (req, _b, p) => { await confirmPartnerAccount(db, p, id.parse(req.params).id); return { data: { status: 'confirmed' } }; });
+  route({ method: 'POST', path: '/v1/admin/fees', summary: 'Enter a fee change in basis points (step 1 of 2)', roles: ['administrator'], write: true,
+    body: z.object({ bps: z.number().int().min(0).max(1000), sourceCountry: country.optional(), destinationCountry: country.optional(), validFrom: z.coerce.date() })
+      .refine((b) => (b.sourceCountry === undefined) === (b.destinationCountry === undefined), { message: 'give both countries or neither' }) },
+  async (_req, body, p) => ({ status: 201, data: { id: await enterFee(db, p, { bps: body.bps, validFrom: body.validFrom, ...(body.sourceCountry ? { sourceCountry: body.sourceCountry, destinationCountry: body.destinationCountry! } : {}) }), status: 'awaiting_confirmation' } }));
+  route({ method: 'POST', path: '/v1/admin/fees/:id/confirm', summary: 'Confirm a fee change (step 2 of 2, a different administrator)', roles: ['administrator'], write: true },
+  async (req, _b, p) => { await confirmFee(db, p, id.parse(req.params).id); return { data: { status: 'confirmed' } }; });
+
   route({ method: 'POST', path: '/v1/admin/approvals/:id/confirm', summary: 'Confirm a regulator approval (step 2 of 2, a different administrator)', roles: ['administrator'], write: true },
   async (req, _b, p) => { await confirmApproval(db, p, id.parse(req.params).id); return { data: { status: 'confirmed' } }; });
+
+  const page = z.object({ limit: z.coerce.number().int().min(1).max(200).optional(), cursor: z.string().max(500).optional() });
+  route({ method: 'GET', path: '/v1/ops/exceptions', summary: 'The exception queue (open by default), cursor-paginated', roles: ['mnada_operations', 'compliance_officer', 'partner_operator'] },
+  async (req, _b, p) => {
+    const q = page.extend({ status: z.enum(['open', 'resolved', 'all']).optional(), kind: z.string().max(80).optional() }).parse(req.query);
+    return { data: await listExceptions(db, p, { ...(q.status ? { status: q.status } : {}), ...(q.kind ? { kind: q.kind } : {}), ...(q.limit ? { limit: q.limit } : {}), ...(q.cursor ? { cursor: q.cursor } : {}) }) };
+  });
+  route({ method: 'POST', path: '/v1/ops/exceptions/:id/resolve', summary: 'Close an exception with a written resolution', roles: ['mnada_operations', 'compliance_officer'], write: true,
+    body: z.object({ resolution: z.string().min(5).max(1000) }) },
+  async (req, body, p) => ({ data: await resolveException(db, p, id.parse(req.params).id, body.resolution) }));
+
+  if (deps.settlement) {
+    const sd = deps.settlement;
+    route({ method: 'POST', path: '/v1/ops/netting-runs', summary: 'Net every paid, un-netted payment up to the window end, per partner pair', roles: ['mnada_operations'], write: true,
+      body: z.object({ windowEnd: z.coerce.date().optional() }) },
+    async (req, body, p) => {
+      idemKey(req); // required for every write; running twice is also harmless because a payment is netted at most once
+      const batches = await runNetting(sd, { actor: { id: p.userId }, ...(body.windowEnd ? { windowEnd: body.windowEnd } : {}) });
+      return { status: 201, data: { batches: batches.map((b) => ({ ...b, grossAtoB: String(b.grossAtoB), grossBtoA: String(b.grossBtoA), offset: String(b.offset), residual: String(b.residual), positionA: String(b.positionA), positionB: String(b.positionB) })) } };
+    });
+    route({ method: 'POST', path: '/v1/ops/reconciliations', summary: 'Import a partner statement and reconcile it against our books', roles: ['mnada_operations', 'partner_operator'], write: true,
+      body: z.object({ adapterKey: z.string().regex(/^[a-z0-9-]{1,64}$/), from: z.coerce.date(), to: z.coerce.date() }) },
+    async (req, body, p) => { idemKey(req); return { data: await reconcileStatements(sd, body.adapterKey, body.from, body.to, p.userId) }; });
+  }
+
+  route({ method: 'GET', path: '/v1/statements', summary: "The organisation's payments with amounts, fees and state, cursor-paginated", roles: ['business_maker', 'business_approver'] },
+  async (req, _b, p) => {
+    const q = page.parse(req.query);
+    let after: { t: string; id: string } | null = null;
+    if (q.cursor) { try { after = JSON.parse(Buffer.from(q.cursor, 'base64url').toString('utf8')); } catch { throw Object.assign(new Error('invalid cursor'), { statusCode: 400 }); } }
+    const limit = q.limit ?? 50;
+    const rows = await withTransaction(db, async (tx) => (await tx.query(
+      `SELECT p.id, p.state, p.amount, p.currency, p.created_at, p.created_at::text AS created_text, p.paid_at, q.fee_amount, q.dest_amount, q.dest_currency
+         FROM payment p LEFT JOIN quote q ON q.id = p.quote_id
+        WHERE ($1::timestamptz IS NULL OR (p.created_at, p.id) < ($1, $2::uuid)) ORDER BY p.created_at DESC, p.id DESC LIMIT $3`, [after?.t ?? null, after?.id ?? null, limit + 1])).rows, scopeFor(p));
+    const items = rows.slice(0, limit).map((r) => ({ paymentId: r.id, state: r.state, amount: { amount: String(r.amount), currency: String(r.currency).trim() }, fee: r.fee_amount === null ? null : String(r.fee_amount),
+      destination: r.dest_amount === null ? null : { amount: String(r.dest_amount), currency: String(r.dest_currency).trim() }, createdAt: r.created_at, paidAt: r.paid_at }));
+    const last = rows.length > limit ? rows[limit - 1] : null;
+    return { data: { items, nextCursor: last ? Buffer.from(JSON.stringify({ t: last.created_text, id: last.id })).toString('base64url') : null } };
+  });
 
   // Partner webhooks are authenticated by their signature, not by a user token. The raw bytes are what is signed.
   if (deps.settlement) {

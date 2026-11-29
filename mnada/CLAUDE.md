@@ -38,6 +38,11 @@ Run from the `mnada/` directory.
   transaction, record the result. A timeout is `PAYOUT_UNKNOWN`, resolved with `status()`; never re-send blindly.
 - Received funds are recorded as a fact (`recordFundsReceived`) before any state decision; the ledger always reflects what really arrived.
 - Test simulators: `SimulatedPartner.next('timeout_after' | 'reject' | ...)`; tests use `sweep(d, { only: [...] })` to stay isolated.
+- `netting.ts`: netting is AFTER payout and never blocks it. The invariant to protect: after a batch settles, each partner's pool has
+  moved by its fees (plus tracked FX difference) only. Residual routes go through the policy engine with `purpose: 'rebalancing'`.
+- `statements.ts`: reconcile by exact amount match; every mismatch becomes an exception, never an auto-correction.
+- Database roles: tenant code uses `withTransaction(..., {kind:'tenant'})` => `mnada_app` (short grant list); staff code `{kind:'staff'}` =>
+  `mnada_staff`. A new table is invisible to tenants unless a migration grants it explicitly.
 - `packages/policy` is the pure corridor policy engine (default-deny). `apps/api/src/policy-store.ts` loads a FRESH snapshot;
   `payments.ts` runs it at create/quote and again before PAYOUT_INSTRUCTED. Never cache a snapshot across those points.
 - Maker-checker, R5 (verified + screened), R2 (stablecoin) and R4 are re-enforced by triggers in `0003_organisations_policy.sql`.

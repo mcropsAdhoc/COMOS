@@ -43,7 +43,8 @@ export async function idempotent<T>(
   if (!key || key.length > 200) throw new Error('an idempotency key of 1-200 characters is required');
   const hash = requestHash(request);
   return withTransaction(db, async (tx) => {
-    const ins = await tx.query('INSERT INTO idempotency_record (scope, key, request_hash) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING', [scope, key, hash]);
+    const org = txScope?.kind === 'tenant' ? txScope.organisationId : null;
+    const ins = await tx.query('INSERT INTO idempotency_record (scope, key, request_hash, organisation_id) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING', [scope, key, hash, org]);
     if (ins.rowCount === 0) {
       const ex = await tx.query<{ request_hash: string; response: T | null }>('SELECT request_hash, response FROM idempotency_record WHERE scope=$1 AND key=$2', [scope, key]);
       const row = ex.rows[0]!;

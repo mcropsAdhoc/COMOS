@@ -25,6 +25,9 @@
     },
     {
       "path": "../../packages/simulators"
+    },
+    {
+      "path": "../../packages/netting"
     }
   ]
 }

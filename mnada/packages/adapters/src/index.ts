@@ -48,6 +48,10 @@ export interface PayoutRequest {
   paymentId: string;
   amount: Money;
   reference: string;
+  /** 'netting_residual' is a rebalancing transfer between partners: `amount` is what the receiving partner is credited,
+   *  `debitCurrency` is the currency the sending partner is debited in (it converts at its own rate). */
+  purpose?: 'customer_payout' | 'netting_residual';
+  debitCurrency?: CurrencyCode;
   /** Travel-rule data travels with every transfer (plan §9). */
   originator: Party & { registrationNumber: string };
   beneficiary: Party & { payoutMethod: 'bank' | 'mobile_money'; accountDetails: Record<string, string> };
@@ -67,7 +71,7 @@ export type AdapterResult =
 
 export type AdapterStatus =
   | { kind: 'pending' }
-  | { kind: 'succeeded'; amount: Money; externalRef: string }
+  | { kind: 'succeeded'; amount: Money; externalRef: string; /** what the sender was actually debited, for residual transfers */ debited?: Money }
   | { kind: 'failed'; reason: string }
   | { kind: 'not_found' };
 

@@ -19,6 +19,12 @@ export interface PolicyInput {
   at: Date;
   /** Countries served by any linked leg or rebalancing of this payment (R2 covers them too). */
   linkedCountries?: readonly string[];
+  /**
+   * 'rebalancing' is Mnada moving a netting residual between partners, not a customer payment. R2 and R3 apply in full
+   * (corridor enabled, licensed partners, every stablecoin condition); the customer-payment size limits and the
+   * organisation risk tier do not, because there is no customer organisation.
+   */
+  purpose?: 'payment' | 'rebalancing';
 }
 
 export interface CorridorRule {
@@ -83,7 +89,8 @@ export function evaluate(input: PolicyInput, snapshot: PolicySnapshot): PolicyDe
 
   if (!RAILS.includes(rail)) reasons.push(`unknown rail ${String(rail)}`);
   if (src === dst) reasons.push('source and destination country are the same');
-  if (!ALLOWED_RISK_TIERS.includes(input.organisationRiskTier)) reasons.push(`organisation risk tier "${input.organisationRiskTier}" is not permitted`);
+  const rebalancing = input.purpose === 'rebalancing';
+  if (!rebalancing && !ALLOWED_RISK_TIERS.includes(input.organisationRiskTier)) reasons.push(`organisation risk tier "${input.organisationRiskTier}" is not permitted`);
   if (input.amount.amount <= 0n) reasons.push('amount must be positive');
 
   const corridor = snapshot.corridors.find((c) => c.sourceCountry === src && c.destinationCountry === dst);
@@ -91,8 +98,8 @@ export function evaluate(input: PolicyInput, snapshot: PolicySnapshot): PolicyDe
   else {
     if (!corridor.enabled) reasons.push(`corridor ${src}->${dst} is not enabled`);
     if (input.amount.currency !== corridor.sourceCurrency) reasons.push(`amount currency ${input.amount.currency} is not the corridor source currency ${corridor.sourceCurrency}`);
-    else if (input.amount.amount < corridor.minAmount) reasons.push('amount is below the corridor minimum');
-    else if (input.amount.amount > corridor.maxAmount) reasons.push('amount is above the corridor maximum');
+    else if (!rebalancing && input.amount.amount < corridor.minAmount) reasons.push('amount is below the corridor minimum');
+    else if (!rebalancing && input.amount.amount > corridor.maxAmount) reasons.push('amount is above the corridor maximum');
   }
 
   if (RAILS.includes(rail)) {

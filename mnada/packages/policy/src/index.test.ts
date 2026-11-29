@@ -41,6 +41,28 @@ describe('seed data (plan §5)', () => {
   });
 });
 
+describe('rebalancing (netting residuals) is under the same rules', () => {
+  const big = money(10n ** 13n, 'UGX');
+  it('ignores customer-payment size limits and risk tier, but nothing else', () => {
+    expect(evaluate(input({ rail: 'bank', amount: big, purpose: 'rebalancing', organisationRiskTier: 'n/a' }), fullStablecoin()).allowed).toBe(true);
+    expect(evaluate(input({ rail: 'bank', amount: big }), fullStablecoin()).allowed).toBe(false);          // as a payment it is over the limit
+  });
+  it('still default-denies unknown or disabled corridors and missing partners', () => {
+    expect(evaluate(input({ rail: 'bank', purpose: 'rebalancing', destinationCountry: 'ET' }), fullStablecoin()).allowed).toBe(false);
+    const s = fullStablecoin(); s.corridors[0]!.enabled = false;
+    expect(evaluate(input({ rail: 'bank', purpose: 'rebalancing' }), s).allowed).toBe(false);
+  });
+  it('R2: a stablecoin rebalancing is blocked exactly like a stablecoin payment, however each condition is removed', () => {
+    expect(evaluate(input({ purpose: 'rebalancing' }), fullStablecoin()).allowed).toBe(true);
+    for (const mutate of [(s: PolicySnapshot) => { s.flags = { stablecoin: false }; }, (s: PolicySnapshot) => { s.approvals = []; },
+      (s: PolicySnapshot) => { s.approvals[0] = approval('UG', { confirmedBy: 'alice' }); }, (s: PolicySnapshot) => { s.corridors[0]!.approvedStablecoinToken = null; }]) {
+      const s = fullStablecoin(); mutate(s);
+      expect(evaluate(input({ purpose: 'rebalancing' }), s).allowed).toBe(false);
+    }
+    expect(evaluate(input({ purpose: 'rebalancing' }), seed()).allowed).toBe(false);
+  });
+});
+
 describe('default-deny (R3)', () => {
   it('allows only when every stablecoin condition holds', () => {
     expect(evaluate(input(), fullStablecoin())).toMatchObject({ allowed: true, reasons: [] });

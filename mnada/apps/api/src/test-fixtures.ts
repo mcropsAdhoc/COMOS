@@ -40,10 +40,10 @@ export async function makeWorld(db: pg.Pool, opts: { verify?: boolean; country?:
   const screening = new ScreeningSimulator();
   const keys = testKeys();
   const org = await createOrganisation(db, ops, { legalName: uniq('Acme Trading Ltd'), country: opts.country ?? 'UG', registrationNumber: uniq('REG') });
-  const limit = { amount: 10n ** 12n, currency: 'UGX' as CurrencyCode };
+  const limits = (['UGX', 'KES'] as CurrencyCode[]).map((currency) => ({ amount: 10n ** 12n, currency }));
   const makerId = uniq('maker'); const approverId = uniq('approver');
-  await addMembership(db, admin1, { userId: makerId, organisationId: org.id, role: 'business_maker', paymentLimit: limit });
-  await addMembership(db, admin1, { userId: approverId, organisationId: org.id, role: 'business_approver', paymentLimit: limit });
+  await addMembership(db, admin1, { userId: makerId, organisationId: org.id, role: 'business_maker', paymentLimits: limits });
+  await addMembership(db, admin1, { userId: approverId, organisationId: org.id, role: 'business_approver', paymentLimits: limits });
   const maker = principal(makerId, ['business_maker'], org.id);
   const approver = principal(approverId, ['business_approver'], org.id);
   if (opts.verify !== false) {

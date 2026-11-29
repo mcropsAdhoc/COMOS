@@ -7,6 +7,7 @@ COPY packages/ledger/package.json packages/ledger/
 COPY packages/adapters/package.json packages/adapters/
 COPY packages/simulators/package.json packages/simulators/
 COPY packages/policy/package.json packages/policy/
+COPY packages/netting/package.json packages/netting/
 COPY apps/api/package.json apps/api/
 RUN npm ci
 COPY packages packages
@@ -30,6 +31,8 @@ COPY --from=build /app/packages/simulators/package.json packages/simulators/pack
 COPY --from=build /app/packages/simulators/dist packages/simulators/dist
 COPY --from=build /app/packages/policy/package.json packages/policy/package.json
 COPY --from=build /app/packages/policy/dist packages/policy/dist
+COPY --from=build /app/packages/netting/package.json packages/netting/package.json
+COPY --from=build /app/packages/netting/dist packages/netting/dist
 COPY --from=build /app/apps/api/package.json apps/api/package.json
 COPY --from=build /app/apps/api/dist apps/api/dist
 COPY db db
