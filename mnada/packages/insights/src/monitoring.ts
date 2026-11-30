@@ -2,8 +2,12 @@
 export interface Signal { rule: string; weight: number; detail: string; values: Record<string, string | number> }
 export interface MonitoringResult { score: number; signals: Signal[]; band: 'none' | 'review'; modelVersion: string; inputs: Record<string, string | number> }
 
-export interface PaymentFacts { amount: bigint; createdAt: Date; beneficiaryId: string; beneficiaryFirstSeenAt: Date | null }
-export interface PastPayment { amount: bigint; createdAt: Date; beneficiaryId: string }
+export interface PaymentFacts { amount: bigint; createdAt: Date; beneficiaryId: string; beneficiaryFirstSeenAt: Date | null; invoiceReference?: string | null; invoiceAmount?: bigint | null }
+/** `active` is false for a payment that was rejected, expired or refunded: an invoice on it was never paid. */
+export interface PastPayment { amount: bigint; createdAt: Date; beneficiaryId: string; invoiceReference?: string | null; active?: boolean }
+/** Invoice numbers are compared without case, spaces or punctuation, so "INV-0042", "inv 0042" and "INV/0042" are the same invoice. */
+export const normaliseInvoice = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+
 export interface MonitoringConfig {
   reviewAt: number;                    // score at which a person is asked to look (default 60)
   velocityWindowHours: number;         // default 24
@@ -14,9 +18,10 @@ export interface MonitoringConfig {
   outlierMad: number;                  // robust deviations from the usual amount (default 6)
   newBeneficiaryHours: number;         // a recipient this new... (default 48)
   newBeneficiaryShareBps: number;      // ...receiving more than this share of the usual monthly total (default 3000)
+  invoiceToleranceBps: number;         // an invoice amount this far from the payment amount is a mismatch (default 100 = 1%)
 }
-export const DEFAULT_MONITORING: MonitoringConfig = { reviewAt: 60, velocityWindowHours: 24, velocityMultiple: 3, structuringBandBps: 1000, structuringMinCount: 2, dormantDays: 60, outlierMad: 6, newBeneficiaryHours: 48, newBeneficiaryShareBps: 3000 };
-export const MONITORING_VERSION = 'rules+robust-stats/1';
+export const DEFAULT_MONITORING: MonitoringConfig = { reviewAt: 60, velocityWindowHours: 24, velocityMultiple: 3, structuringBandBps: 1000, structuringMinCount: 2, dormantDays: 60, outlierMad: 6, newBeneficiaryHours: 48, newBeneficiaryShareBps: 3000, invoiceToleranceBps: 100 };
+export const MONITORING_VERSION = 'rules+robust-stats/2';
 
 const HOUR = 3_600_000; const DAY = 24 * HOUR;
 const median = (xs: bigint[]): bigint => { const s = [...xs].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)); const n = s.length; return n % 2 ? s[(n - 1) / 2]! : (s[n / 2 - 1]! + s[n / 2]!) / 2n; };
@@ -61,8 +66,20 @@ export function scoreMonitoring(f: PaymentFacts, past: readonly PastPayment[], l
     if (month > 0n && (f.amount * 10_000n) / month >= BigInt(cfg.newBeneficiaryShareBps)) add('new_recipient_large', 25, `a recipient added ${Math.max(1, Math.round((t - f.beneficiaryFirstSeenAt.getTime()) / HOUR))} hours ago would receive ${(Number((f.amount * 10_000n) / month) / 100).toFixed(0)}% of a usual month's total`, { share_bps: Number((f.amount * 10_000n) / month) });
   }
 
-  // 6. Concentration: a growing share of recent payments to one recipient that has never been paid before this week (kept simple: all-in to one new recipient).
+  // 6. The same invoice paid twice. Cancelled, expired or refunded payments do not count: that invoice was never paid.
+  if (f.invoiceReference) {
+    const ref = normaliseInvoice(f.invoiceReference);
+    const dup = ref ? prior.filter((p) => p.invoiceReference && normaliseInvoice(p.invoiceReference) === ref && p.active !== false) : [];
+    if (dup.length) add('reused_invoice', 40, `invoice ${f.invoiceReference} already appears on ${dup.length} earlier payment(s)${dup.some((d) => d.beneficiaryId === f.beneficiaryId) ? ' to the same recipient' : ' to a different recipient'}`, { earlier: dup.length, sameRecipient: dup.some((d) => d.beneficiaryId === f.beneficiaryId) ? 1 : 0 });
+  }
+  // 7. The payment does not match the invoice it says it pays.
+  if (f.invoiceAmount && f.invoiceAmount > 0n) {
+    const diff = f.amount > f.invoiceAmount ? f.amount - f.invoiceAmount : f.invoiceAmount - f.amount; const bps = (diff * 10_000n) / f.invoiceAmount;
+    if (bps > BigInt(cfg.invoiceToleranceBps)) add('invoice_mismatch', 30, `the payment is ${f.amount > f.invoiceAmount ? 'above' : 'below'} the invoice by ${(Number(bps) / 100).toFixed(1)}%`, { invoiceAmount: f.invoiceAmount.toString(), amount: f.amount.toString(), differenceBps: Number(bps) });
+  }
+
+  // 8. Concentration: a growing share of recent payments to one recipient that has never been paid before this week (kept simple: all-in to one new recipient).
   const score = Math.min(100, signals.reduce((s, x) => s + x.weight, 0));
   return { score, signals, band: score >= cfg.reviewAt ? 'review' : 'none', modelVersion: MONITORING_VERSION,
-    inputs: { priorPayments: prior.length, limit: limit?.toString() ?? 'none', amount: f.amount.toString(), reviewAt: cfg.reviewAt } };
+    inputs: { priorPayments: prior.length, limit: limit?.toString() ?? 'none', amount: f.amount.toString(), reviewAt: cfg.reviewAt, invoice: f.invoiceReference ? 'given' : 'none' } };
 }

@@ -1,5 +1,5 @@
 {
-  "ranAt": "2026-11-30T07:18:04.931Z",
+  "ranAt": "2026-11-30T07:33:26.746Z",
   "what": "simulated partners, one process, local Postgres: a regression guard and a bottleneck finder, NOT a capacity statement for production",
   "machine": {
     "cpus": 4,
@@ -12,50 +12,50 @@
     "organisations": 20,
     "payments": 300,
     "concurrentCustomers": 25,
-    "wallSeconds": 13.9,
-    "paymentsPerSecond": 21.6
+    "wallSeconds": 12.7,
+    "paymentsPerSecond": 23.7
   },
   "apiLatencyMs": {
     "create": {
       "n": 300,
-      "p50": 19,
-      "p95": 219,
-      "p99": 262,
-      "max": 265
+      "p50": 17,
+      "p95": 208,
+      "p99": 244,
+      "max": 249
     },
     "submit": {
       "n": 300,
-      "p50": 17,
-      "p95": 92,
-      "p99": 118,
-      "max": 161
+      "p50": 16,
+      "p95": 108,
+      "p99": 115,
+      "max": 159
     },
     "poll": {
-      "n": 3662,
-      "p50": 6,
-      "p95": 16,
+      "n": 3409,
+      "p50": 5,
+      "p95": 15,
       "p99": 29,
-      "max": 71
+      "max": 61
     },
     "approve": {
       "n": 300,
-      "p50": 18,
-      "p95": 42,
-      "p99": 54,
-      "max": 56
+      "p50": 14,
+      "p95": 41,
+      "p99": 56,
+      "max": 66
     }
   },
   "transactionsRetriedAfterDeadlock": "0 (each retried automatically and succeeded)",
   "submitToPaidMs": {
     "n": 300,
-    "p50": 1096,
-    "p95": 1538,
-    "p99": 1805,
-    "max": 1930
+    "p50": 953,
+    "p95": 1584,
+    "p99": 2260,
+    "max": 2311
   },
   "integrity": {
     "ok": true,
     "checks": 16,
-    "ms": 79
+    "ms": 111
   }
 }

@@ -180,3 +180,6 @@ Mock backends for everything not yet confirmed: a registry that talks the wire p
 
 ## What M19 adds (AI-native advisory components)
 A payment explainer, transaction monitoring that flags for review without holding, exception triage and a flow forecast with its own stated error. Advisory only, structurally unable to act. See `docs/ai-native.md` and `docs/decisions/0019-m19-advisory-intelligence.md`.
+
+## What M20 adds
+Invoice number and amount on a payment with two advisory checks (reuse, mismatch), reviewers' verdicts on flags, a random audit sample of unflagged payments, and a quality report with a suggested threshold. See `docs/decisions/0020-m20-invoices-and-feedback.md`.

@@ -14,7 +14,7 @@ import { addMembership, setRiskTier } from './organisations.js';
 import { screenSubject } from './screening.js';
 import { approveResidualAfterFxMove } from './netting.js';
 import { appendAudit } from './audit.js';
-import { explainForPayment, forecastQueue, monitoringFor, triageQueue } from './insights.js';
+import { explainForPayment, forecastQueue, monitoringFor, qualityReport, recordFeedback, triageQueue } from './insights.js';
 import { balancesAsOf } from './ledger.js';
 import { confirmAttemptClosure, listClosures, proposeAttemptClosure } from './attempt-closure.js';
 import { confirmStablecoinSetting, enterStablecoinSetting, stablecoinLimits } from './stablecoin-settings.js';
@@ -103,11 +103,13 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   async (_req, body, p) => ({ status: 201, data: await createBeneficiary(db, deps.fieldKeys, p, { ...body, organisationId: p.organisationId ?? '' }) }));
 
   route({ method: 'POST', path: '/v1/payments', summary: 'Create a draft payment', roles: ['business_maker'], write: true,
-    body: z.object({ beneficiaryId: z.uuid(), amount: moneyBody, sourceCountry: country, destinationCountry: country, rail: z.enum(RAILS as unknown as [string, ...string[]]).default('local_netting') }) },
+    body: z.object({ beneficiaryId: z.uuid(), amount: moneyBody, sourceCountry: country, destinationCountry: country, rail: z.enum(RAILS as unknown as [string, ...string[]]).default('local_netting'),
+      invoiceReference: z.string().regex(/^[A-Za-z0-9._/ -]{1,60}$/).optional(), invoiceAmount: z.string().regex(/^[1-9]\d{0,17}$/).optional() }) },
   async (req, body, p) => {
     const r = await createPayment(db, { principal: p, organisationId: p.organisationId ?? '', beneficiaryId: body.beneficiaryId,
       amount: money(BigInt(body.amount.amount), body.amount.currency as never), sourceCountry: body.sourceCountry, destinationCountry: body.destinationCountry,
-      rail: body.rail as never, idempotencyKey: idemKey(req) });
+      rail: body.rail as never, idempotencyKey: idemKey(req),
+      ...(body.invoiceReference ? { invoice: { reference: body.invoiceReference.trim(), ...(body.invoiceAmount ? { amount: BigInt(body.invoiceAmount) } : {}) } } : {}) });
     return { status: r.replayed ? 200 : 201, data: r.value, replayed: r.replayed };
   });
 
@@ -307,6 +309,11 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   async (req, _b, p) => ({ data: await explainForPayment(db, p, id.parse(req.params).id) }));
   route({ method: 'GET', path: '/v1/ops/insights/payments/:id', summary: 'The monitoring score for a payment with its signals and inputs (advisory: flags a person, never blocks)', roles: ['mnada_operations', 'compliance_officer', 'administrator'] },
   async (req, _b, p) => ({ data: await monitoringFor(db, p, id.parse(req.params).id) }));
+  route({ method: 'POST', path: '/v1/ops/insights/payments/:id/feedback', summary: 'Record whether a flag (or an audit-sample payment) was useful, with a note: this is how the flags are measured', roles: ['mnada_operations', 'compliance_officer'], write: true,
+    body: z.object({ verdict: z.enum(['useful', 'not_useful']), note: z.string().min(5).max(500) }) },
+  async (req, body, p) => ({ status: 201, data: await recordFeedback(db, p, id.parse(req.params).id, body.verdict, body.note) }));
+  route({ method: 'GET', path: '/v1/ops/insights/quality', summary: 'How good the flags have been, from reviewers\' verdicts and the audit sample, with a suggested threshold (advice; a person changes the setting)', roles: ['mnada_operations', 'compliance_officer', 'administrator'] },
+  async (_req, _b, p) => ({ data: await qualityReport(db, p) }));
   route({ method: 'GET', path: '/v1/ops/insights/exceptions', summary: 'Open exceptions ranked, with the closest earlier cases and the runbook (advisory: a person decides and closes)', roles: [...STAFF] },
   async (_req, _b, p) => ({ data: { items: await triageQueue(db, p) } }));
   route({ method: 'GET', path: '/v1/ops/insights/forecast', summary: 'Expected flows, offset and liquidity advice, with how accurate the method has been (advisory)', roles: ['mnada_operations', 'partner_operator', 'administrator'] },

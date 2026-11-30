@@ -10,7 +10,8 @@ export async function createPaymentAction(f: FormData) {
     if (!src || !dst || !currency) throw new FormError('Choose where the payment goes.');
     if (!beneficiaryId) throw new FormError('Choose a recipient.');
     const amount = toMinorUnits(text(f, 'amount'), currency);
-    const p = await api<{ id: string }>('/v1/payments', { method: 'POST', idempotencyKey: text(f, 'idem'), body: { beneficiaryId, amount: { amount, currency }, sourceCountry: src, destinationCountry: dst, rail: 'local_netting' } });
+    const invRef = text(f, 'invoiceReference'); const invAmt = text(f, 'invoiceAmount');
+    const p = await api<{ id: string }>('/v1/payments', { method: 'POST', idempotencyKey: text(f, 'idem'), body: { ...(invRef ? { invoiceReference: invRef } : {}), ...(invAmt ? { invoiceAmount: toMinorUnits(invAmt, currency) } : {}), beneficiaryId, amount: { amount, currency }, sourceCountry: src, destinationCountry: dst, rail: 'local_netting' } });
     return p.id;
   });
 }

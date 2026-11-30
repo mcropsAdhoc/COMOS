@@ -124,7 +124,7 @@ describe('the portal and console, in a real browser, against the real API and si
       await m.getByRole('button', { name: 'Add bank account' }).click(); await m.waitForURL(/\/beneficiaries\?/);
       expect(await m.innerText('main')).toContain('Nairobi Supplies Ltd'); expect(await m.innerText('main')).not.toContain('0011223344');
       await m.goto('/payments/new');
-      await m.locator('#corridor').selectOption('UG>KE>UGX'); await m.locator('#amount').fill('10,000,000');
+      await m.locator('#corridor').selectOption('UG>KE>UGX'); await m.locator('#invoiceReference').fill('INV-2026-0042'); await m.locator('#invoiceAmount').fill('10,000,000'); await m.locator('#amount').fill('10,000,000');
       await m.getByRole('button', { name: 'Create draft' }).click(); await m.waitForURL(/\/payments\/[0-9a-f-]{36}/);
       firstPayment = paymentId(m);
       expect((await badge(m).innerText()).trim()).toBe('Draft');
@@ -254,6 +254,7 @@ describe('the portal and console, in a real browser, against the real API and si
       expect(text).not.toMatch(/ready for live money\s*[:.]?\s*yes/i);
       await ops.goto('/console/insights');
       const ins = await ops.innerText('main'); expect(ins).toContain('Advice for people'); expect(ins).toContain('Nothing on this page approves, releases, holds, pays or closes anything'); expect(ins).toContain('Open exceptions, most urgent first');
+      expect(ins).toContain('Audit sample: payments that were not flagged'); expect(ins).toContain('How good the flags have been'); expect(ins).toMatch(/verdicts needed are in/);   // no number is shown from too few verdicts
       expect(ins).toMatch(/No forecast yet|Expected offset/);                                                  // with little history it says so instead of inventing a forecast
       await ops.goto('/console/liquidity');
       const liq = await ops.innerText('main');

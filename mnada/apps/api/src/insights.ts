@@ -1,4 +1,4 @@
-import { adviseLiquidity, DEFAULT_MONITORING, explainPayment, forecastFlows, type Explanation, type MonitoringConfig, MONITORING_VERSION, type PastPayment, polish, scoreMonitoring, triageExceptions, type AdvisoryModel, NoModel } from '@mnada/insights';
+import { adviseLiquidity, DEFAULT_MONITORING, inAuditSample, measureQuality, explainPayment, forecastFlows, type Explanation, type MonitoringConfig, MONITORING_VERSION, type PastPayment, polish, scoreMonitoring, triageExceptions, type AdvisoryModel, NoModel } from '@mnada/insights';
 import { formatDecimal, money, type CurrencyCode } from '@mnada/shared';
 import { appendAudit } from './audit.js';
 import type { Principal } from './auth.js';
@@ -15,19 +15,19 @@ import { getPaymentAs } from './payments.js';
 // ---------------------------------------------------------------- monitoring
 export interface MonitorResult { scored: number; flagged: number }
 /** Scores payments created in the last `windowHours` that have not been scored by this model version. Safe to run repeatedly. */
-export async function monitorPayments(db: Db, opts: { windowHours?: number; cfg?: MonitoringConfig; now?: Date } = {}): Promise<MonitorResult> {
+export async function monitorPayments(db: Db, opts: { windowHours?: number; cfg?: MonitoringConfig; now?: Date; sampleBps?: number } = {}): Promise<MonitorResult> {
   const cfg = opts.cfg ?? DEFAULT_MONITORING; const now = opts.now ?? new Date(); let scored = 0, flagged = 0;
-  const todo = (await db.query<{ id: string; organisation_id: string; amount: string; currency: string; created_at: Date; beneficiary_id: string | null; maker_id: string; ben_created: Date | null }>(
-    `SELECT p.id, p.organisation_id, p.amount::text, p.currency, p.created_at, p.beneficiary_id, p.maker_id, b.created_at AS ben_created
+  const todo = (await db.query<{ id: string; organisation_id: string; amount: string; currency: string; created_at: Date; beneficiary_id: string | null; maker_id: string; ben_created: Date | null; invoice_reference: string | null; invoice_amount: string | null }>(
+    `SELECT p.id, p.organisation_id, p.amount::text, p.currency, p.created_at, p.beneficiary_id, p.maker_id, b.created_at AS ben_created, p.invoice_reference, p.invoice_amount::text
        FROM payment p LEFT JOIN beneficiary b ON b.id = p.beneficiary_id
       WHERE p.state <> 'DRAFT' AND p.created_at > $1 AND NOT EXISTS (SELECT 1 FROM insight i WHERE i.kind='monitoring' AND i.subject_type='payment' AND i.subject_id = p.id::text AND i.model_version = $2)
       ORDER BY p.created_at LIMIT 500`, [new Date(now.getTime() - (opts.windowHours ?? 24) * 3_600_000), MONITORING_VERSION])).rows;
   for (const p of todo) {
-    const past = (await db.query<{ amount: string; created_at: Date; beneficiary_id: string | null }>(
-      `SELECT amount::text, created_at, beneficiary_id FROM payment WHERE organisation_id=$1 AND currency=$2 AND id <> $3 AND state <> 'DRAFT' AND created_at < $4 AND created_at > $4 - interval '180 days' ORDER BY created_at DESC LIMIT 500`,
-      [p.organisation_id, p.currency, p.id, p.created_at])).rows.map((r): PastPayment => ({ amount: BigInt(r.amount), createdAt: r.created_at, beneficiaryId: r.beneficiary_id ?? '' }));
+    const past = (await db.query<{ amount: string; created_at: Date; beneficiary_id: string | null; invoice_reference: string | null; state: string }>(
+      `SELECT amount::text, created_at, beneficiary_id, invoice_reference, state FROM payment WHERE organisation_id=$1 AND currency=$2 AND id <> $3 AND state <> 'DRAFT' AND created_at < $4 AND created_at > $4 - interval '180 days' ORDER BY created_at DESC LIMIT 500`,
+      [p.organisation_id, p.currency, p.id, p.created_at])).rows.map((r): PastPayment => ({ amount: BigInt(r.amount), createdAt: r.created_at, beneficiaryId: r.beneficiary_id ?? '', invoiceReference: r.invoice_reference, active: !['REJECTED', 'EXPIRED', 'REFUNDED', 'REFUND_PENDING'].includes(r.state) }));
     const lim = (await db.query<{ amount: string }>('SELECT l.amount::text FROM membership_limit l JOIN membership m ON m.id = l.membership_id WHERE m.user_id = $1 AND m.organisation_id = $2 AND l.currency = $3', [p.maker_id, p.organisation_id, p.currency])).rows[0];
-    const r = scoreMonitoring({ amount: BigInt(p.amount), createdAt: p.created_at, beneficiaryId: p.beneficiary_id ?? '', beneficiaryFirstSeenAt: p.ben_created }, past, lim ? BigInt(lim.amount) : null, cfg);
+    const r = scoreMonitoring({ amount: BigInt(p.amount), createdAt: p.created_at, beneficiaryId: p.beneficiary_id ?? '', beneficiaryFirstSeenAt: p.ben_created, invoiceReference: p.invoice_reference, invoiceAmount: p.invoice_amount ? BigInt(p.invoice_amount) : null }, past, lim ? BigInt(lim.amount) : null, cfg);
     await withTransaction(db, async (tx) => {
       const ins = await tx.query('INSERT INTO insight (kind, subject_type, subject_id, score, band, reasons, inputs, model_version) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING', ['monitoring', 'payment', p.id, r.score, r.band, JSON.stringify(r.signals), JSON.stringify(r.inputs), r.modelVersion]);
       if (!ins.rowCount) return;
@@ -37,6 +37,10 @@ export async function monitorPayments(db: Db, opts: { windowHours?: number; cfg?
           ['monitoring_review', p.id, JSON.stringify({ score: r.score, signals: r.signals.map((s) => ({ rule: s.rule, detail: s.detail })), model: r.modelVersion, note: 'advisory: the payment is not held; a person decides' }), `monitoring:${p.id}:${r.modelVersion}`]);
         await appendAudit(tx, { actorId: 'system', actorRole: null, action: 'insight.monitoring_flag', entityType: 'payment', entityId: p.id, payload: { score: r.score, rules: r.signals.map((s) => s.rule) } });
         flagged++;
+      } else if (inAuditSample(p.id, opts.sampleBps ?? 0)) {
+        // A small random share of payments that were NOT flagged is queued for a quick look, so a reviewer's verdicts can show what is being missed.
+        await tx.query('INSERT INTO ops_exception (kind, payment_id, details, dedupe_key) VALUES ($1,$2,$3,$4) ON CONFLICT (dedupe_key) DO NOTHING',
+          ['monitoring_sample', p.id, JSON.stringify({ score: r.score, note: 'audit sample: not flagged; a quick look to measure what the flags miss. Advisory: nothing is held.' }), `monitoring-sample:${p.id}:${r.modelVersion}`]);
       }
       scored++;
     }, { kind: 'staff' });
@@ -48,6 +52,30 @@ export async function monitoringFor(db: Db, p: Principal, paymentId: string) {
   requireRole(p, 'mnada_operations', 'compliance_officer', 'administrator');
   const r = (await db.query('SELECT score, band, reasons, inputs, model_version, created_at FROM insight WHERE kind=$1 AND subject_type=$2 AND subject_id=$3 ORDER BY id DESC LIMIT 1', ['monitoring', 'payment', paymentId])).rows[0];
   return r ? { score: r.score, band: r.band, signals: r.reasons, inputs: r.inputs, modelVersion: r.model_version, at: r.created_at, advisory: true } : null;
+}
+
+/** A reviewer says whether a flag (or an audit-sample payment) was useful. Append-only. This is the only thing the loop writes, and it changes nothing about the payment. */
+export async function recordFeedback(db: Db, p: Principal, paymentId: string, verdict: 'useful' | 'not_useful', note: string) {
+  requireRole(p, 'mnada_operations', 'compliance_officer');
+  return withTransaction(db, async (tx) => {
+    const ins = (await tx.query<{ id: string; band: string }>("SELECT id::text, band FROM insight WHERE kind='monitoring' AND subject_type='payment' AND subject_id=$1 ORDER BY id DESC LIMIT 1", [paymentId])).rows[0];
+    if (!ins) throw Object.assign(new Error('this payment has no monitoring record to comment on'), { statusCode: 404 });
+    // a payment is "sampled" when it was queued as an audit sample, not flagged
+    const sampled = ins.band === 'none';
+    const r = await tx.query<{ id: string }>('INSERT INTO insight_feedback (insight_id, verdict, note, reviewer, sampled) VALUES ($1,$2,$3,$4,$5) RETURNING id', [ins.id, verdict, note, p.userId, sampled]);
+    await appendAudit(tx, { actorId: p.userId, actorRole: p.roles[0] ?? null, action: 'insight.feedback', entityType: 'payment', entityId: paymentId, payload: { verdict, sampled } });
+    return { id: r.rows[0]!.id, verdict, sampled };
+  }, { kind: 'staff' });
+}
+
+/** How good the flags have been: precision from flagged payments that were reviewed, an estimate of misses from the audit sample, and a SUGGESTED threshold. */
+export async function qualityReport(db: Db, p: Principal, reviewAt = DEFAULT_MONITORING.reviewAt) {
+  requireRole(p, 'mnada_operations', 'compliance_officer', 'administrator');
+  const rows = (await db.query<{ score: number; reasons: Array<{ rule: string }>; verdict: 'useful' | 'not_useful'; sampled: boolean }>(
+    `SELECT i.score, i.reasons, f.verdict, f.sampled FROM insight i JOIN LATERAL (SELECT verdict, sampled FROM insight_feedback WHERE insight_id = i.id ORDER BY id DESC LIMIT 1) f ON true WHERE i.kind='monitoring'`)).rows;
+  const q = measureQuality(rows.map((r) => ({ score: r.score, rules: r.reasons.map((x) => x.rule), verdict: r.verdict, sampled: r.sampled })), reviewAt);
+  const pending = (await db.query<{ n: number }>("SELECT count(*)::int AS n FROM ops_exception WHERE resolved_at IS NULL AND kind IN ('monitoring_review','monitoring_sample')")).rows[0]!.n;
+  return { advisory: true, reviewAt, pendingReviews: pending, ...q };
 }
 
 // ---------------------------------------------------------------- plain-language explanation

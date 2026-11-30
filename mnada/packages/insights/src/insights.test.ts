@@ -1,6 +1,6 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { adviseLiquidity, assertNoPersonalData, DEFAULT_MONITORING, explainPayment, forecastFlows, NoModel, polish, type PastPayment, scoreMonitoring, SimulatedModel, triageExceptions } from './index.js';
+import { inAuditSample, measureQuality, normaliseInvoice, adviseLiquidity, assertNoPersonalData, DEFAULT_MONITORING, explainPayment, forecastFlows, NoModel, polish, type PastPayment, scoreMonitoring, SimulatedModel, triageExceptions } from './index.js';
 
 const D = 86_400_000; const NOW = new Date('2026-06-15T12:00:00Z');
 const hist = (n: number, amount: bigint, spacingDays = 1): PastPayment[] => Array.from({ length: n }, (_, i) => ({ amount, createdAt: new Date(NOW.getTime() - (n - i) * spacingDays * D), beneficiaryId: 'b1' }));
@@ -125,5 +125,57 @@ describe('the model seam', () => {
     expect(await polish(new NoModel(), 'explain', 'Your payment is waiting.')).toEqual({ text: 'Your payment is waiting.', by: 'templates' });
     expect(await polish(m, 'explain', 'Pay Acme Trading Ltd')).toEqual({ text: 'Pay Acme Trading Ltd', by: 'templates' }); expect(m.seen).toHaveLength(1);              // the unsafe text never reached it
     expect(await polish({ name: 'bad', rephrase: async () => { throw new Error('down'); } }, 'explain', 'ok text')).toEqual({ text: 'ok text', by: 'templates' });
+  });
+});
+
+describe('invoice checks', () => {
+  const inv = (ref: string, over: Partial<PastPayment> = {}): PastPayment => ({ amount: 5_000_000n, createdAt: new Date(NOW.getTime() - 3 * D), beneficiaryId: 'b1', invoiceReference: ref, active: true, ...over });
+  const f = (ref: string | null, invAmount: bigint | null, amount = 5_000_000n) => ({ amount, createdAt: NOW, beneficiaryId: 'b1', beneficiaryFirstSeenAt: null, invoiceReference: ref, invoiceAmount: invAmount });
+  it('the same invoice number, however it is typed, is recognised: case, spaces and punctuation do not hide it', () => {
+    for (const typed of ['INV-0042', 'inv 0042', 'Inv/0042', 'inv0042']) expect(normaliseInvoice(typed)).toBe('inv0042');
+    const r = scoreMonitoring(f('INV/0042', null), [...hist(10, 5_000_000n), inv('inv 0042')], null);
+    expect(r.signals.find((s) => s.rule === 'reused_invoice')).toMatchObject({ weight: 40, values: { earlier: 1, sameRecipient: 1 } }); expect(r.signals.find((s) => s.rule === 'reused_invoice')!.detail).toMatch(/same recipient/);
+  });
+  it('an invoice on a payment that was rejected, expired or refunded was never paid, so it is not a reuse', () => {
+    expect(scoreMonitoring(f('INV-1', null), [inv('INV-1', { active: false })], null).signals).toEqual([]);
+    expect(scoreMonitoring(f('INV-1', null), [inv('INV-9')], null).signals).toEqual([]);                    // a different invoice
+    expect(scoreMonitoring(f(null, null), [inv('INV-1')], null).signals).toEqual([]);                       // no invoice given: nothing to compare
+  });
+  it('reuse to a DIFFERENT recipient is called out as such', () => {
+    const r = scoreMonitoring(f('INV-7', null), [inv('INV-7', { beneficiaryId: 'other' })], null); expect(r.signals[0]!.detail).toMatch(/different recipient/);
+  });
+  it('an amount that does not match its invoice is a mismatch beyond the tolerance, and not within it', () => {
+    expect(scoreMonitoring(f('INV-2', 5_000_000n, 5_040_000n), [], null).signals).toEqual([]);                // 0.8% apart: within 1%
+    const r = scoreMonitoring(f('INV-2', 5_000_000n, 5_500_000n), [], null); expect(r.signals[0]).toMatchObject({ rule: 'invoice_mismatch', weight: 30, values: { differenceBps: 1000 } }); expect(r.signals[0]!.detail).toMatch(/above the invoice by 10\.0%/);
+    expect(scoreMonitoring(f('INV-2', 5_000_000n, 4_000_000n), [], null).signals[0]!.detail).toMatch(/below/);
+  });
+});
+
+describe('closing the loop: measuring the flags', () => {
+  const rows = (spec: Array<[number, string, 'useful' | 'not_useful', boolean?]>) => spec.map(([score, rule, verdict, sampled]) => ({ score, rules: [rule], verdict, sampled: !!sampled }));
+  it('refuses to suggest anything from too few verdicts, and says how many are needed', () => {
+    const q = measureQuality(rows([[70, 'velocity', 'useful'], [65, 'velocity', 'not_useful']]), 60);
+    expect(q).toMatchObject({ enough: false, flaggedReviewed: 2, precisionPct: 50 }); expect(q.recommendation).toMatchObject({ reviewAt: null }); expect(q.recommendation.why).toMatch(/20 are needed/);
+  });
+  it('reports precision overall and per rule, with an interval that is wide on a small sample', () => {
+    const data = rows([...Array.from({ length: 12 }, (): [number, string, 'useful'] => [80, 'reused_invoice', 'useful']), ...Array.from({ length: 12 }, (): [number, string, 'not_useful'] => [62, 'velocity', 'not_useful']), ...Array.from({ length: 4 }, (): [number, string, 'useful'] => [90, 'velocity', 'useful'])]);
+    const q = measureQuality(data, 60);
+    expect(q.enough).toBe(true); expect(q.flaggedReviewed).toBe(28); expect(String(q.precisionPct)).toBe('57.1');   // 16 of 28
+    expect(q.byRule.find((r) => r.rule === 'reused_invoice')).toMatchObject({ reviewed: 12, useful: 12, precisionPct: 100 }); expect(q.byRule.find((r) => r.rule === 'velocity')).toMatchObject({ reviewed: 16, useful: 4, precisionPct: 25 });
+    expect(q.precisionInterval![0]).toBeLessThan(q.precisionPct!); expect(q.precisionInterval![1]).toBeGreaterThan(q.precisionPct!);
+  });
+  it('suggests the lowest threshold that would have reached the target, as advice with its trade-off', () => {
+    const data = rows([...Array.from({ length: 14 }, (): [number, string, 'not_useful'] => [62, 'velocity', 'not_useful']), ...Array.from({ length: 14 }, (): [number, string, 'useful'] => [85, 'reused_invoice', 'useful'])]);
+    const q = measureQuality(data, 60); expect(q.recommendation.reviewAt).toBe(65); expect(q.recommendation.why).toMatch(/suggestion; a person changes the setting/); expect(q.recommendation.why).toMatch(/more missed cases/);
+  });
+  it('estimates what is being MISSED only from the audit sample of unflagged payments, and keeps those apart from the flagged ones', () => {
+    const data = rows([...Array.from({ length: 20 }, (): [number, string, 'useful'] => [70, 'velocity', 'useful']), ...Array.from({ length: 47 }, (): [number, string, 'not_useful', boolean] => [10, 'none', 'not_useful', true]), ...Array.from({ length: 3 }, (): [number, string, 'useful', boolean] => [12, 'none', 'useful', true])]);
+    const q = measureQuality(data, 60); expect(q).toMatchObject({ flaggedReviewed: 20, auditReviewed: 50, auditUseful: 3, missRatePct: 6 }); expect(q.precisionPct).toBe(100);
+    expect(measureQuality(rows([]), 60)).toMatchObject({ missRatePct: null, precisionPct: null });
+  });
+  it('the audit sample is deterministic, close to its rate, and a rate of zero selects nothing', () => {
+    const ids = Array.from({ length: 20_000 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`);
+    const hit = ids.filter((id) => inAuditSample(id, 200)).length; expect(hit).toBeGreaterThan(300); expect(hit).toBeLessThan(500);                 // about 2% of 20,000
+    expect(ids.every((id) => inAuditSample(id, 200) === inAuditSample(id, 200))).toBe(true); expect(ids.some((id) => inAuditSample(id, 0))).toBe(false); expect(ids.every((id) => inAuditSample(id, 10_000))).toBe(true);
   });
 });

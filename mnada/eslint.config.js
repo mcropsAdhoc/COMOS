@@ -30,7 +30,7 @@ export default tseslint.config(
     // Money files keep every rule. A new file added here needs a reason in review.
     files: [
       'apps/api/src/alerts.ts', 'apps/api/src/metrics.ts', 'apps/api/src/rate-limit.ts', 'apps/api/src/rate-limit.test.ts',
-      'packages/insights/src/explain.ts', 'packages/insights/src/monitoring.ts', 'packages/insights/src/triage.ts',   // durations, ratios and similarity scores; amounts there are bigint and are never rounded
+      'packages/insights/src/explain.ts', 'packages/insights/src/monitoring.ts', 'packages/insights/src/triage.ts', 'packages/insights/src/quality.ts',   // durations, ratios and similarity scores; amounts there are bigint and are never rounded
       'apps/api/src/ops-observability.db.test.ts', 'apps/api/src/ops/backup.db.test.ts', 'tests/load/payments.load.test.ts',
     ],
     rules: { 'no-restricted-syntax': 'off' },

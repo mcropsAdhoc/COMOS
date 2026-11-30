@@ -33,7 +33,7 @@ Explains payments in plain words, flags unusual payments for review, ranks excep
 | Conformance suites for partners, stablecoin providers, liquidity providers | `apps/api/src/conformance.ts` |
 | Threat model, penetration-test brief | `docs/security/` |
 
-14 migrations, 19 decision records, 15 runbooks, and a system audit (`docs/AUDIT.md`). Run `npm run check` (lint, typecheck, unit tests), `npm run e2e` (browser), `npm run load`, `npm run rehearse`, `npm run verify:deploy`.
+15 migrations, 20 decision records, 15 runbooks, and a system audit (`docs/AUDIT.md`). Run `npm run check` (lint, typecheck, unit tests), `npm run e2e` (browser), `npm run load`, `npm run rehearse`, `npm run verify:deploy`.
 
 ## What only people can supply (R8 blocks live money until these exist)
 | Item | Who | Blocks |

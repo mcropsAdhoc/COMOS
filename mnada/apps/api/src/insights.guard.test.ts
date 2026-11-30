@@ -19,9 +19,9 @@ describe('advisory intelligence cannot act', () => {
   it('the package imports only the shared money types', () => {
     for (const f of files.filter((x) => x.startsWith('packages/'))) for (const m of readFileSync(`${ROOT}${f}`, 'utf8').matchAll(/from '([^']+)'/g)) expect(m[1]!.startsWith('./') || m[1] === '@mnada/shared', `${f} imports ${m[1]}`).toBe(true);
   });
-  it('the only things the application layer writes are insight rows, a review item for a person, and an audit event', () => {
+  it('the only things the application layer writes are insight rows, a reviewer verdict, a review item for a person, and an audit event', () => {
     const text = readFileSync(`${ROOT}apps/api/src/insights.ts`, 'utf8');
     const writes = [...text.matchAll(/(INSERT INTO|UPDATE|DELETE FROM)\s+([a-z_]+)/gi)].map((m) => `${m[1]!.toUpperCase()} ${m[2]}`);
-    expect([...new Set(writes)].sort()).toEqual(['INSERT INTO insight', 'INSERT INTO ops_exception']);
+    expect([...new Set(writes)].sort()).toEqual(['INSERT INTO insight', 'INSERT INTO insight_feedback', 'INSERT INTO ops_exception']);
   });
 });

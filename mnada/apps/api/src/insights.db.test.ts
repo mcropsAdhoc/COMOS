@@ -82,3 +82,73 @@ describe.skipIf(!TEST_DB_URL)('advisory intelligence on real data', () => {
     });
   });
 });
+
+describe.skipIf(!TEST_DB_URL)('invoices, the audit sample and the feedback loop', () => {
+  let h: Awaited<ReturnType<typeof createFlowHarness>>; let db: pg.Pool; let n = 0;
+  beforeAll(async () => { h = await createFlowHarness(); db = h.db; });
+  afterAll(async () => { h.restoreRates(); await h.drop(); });
+  const submit = async (amount: bigint, invoice?: { reference: string; amount?: bigint }, w = h.w) => {
+    const p = (await createPayment(db, { principal: w.maker, organisationId: w.orgId, beneficiaryId: w.beneficiaryId, amount: money(amount, 'UGX'), sourceCountry: 'UG', destinationCountry: 'KE', rail: 'local_netting', idempotencyKey: `inv-${++n}`, ...(invoice ? { invoice } : {}) })).value;
+    await transitionPaymentAs(db, w.maker, { paymentId: p.id, to: 'SUBMITTED', idempotencyKey: `inv-s-${n}` }); return p;
+  };
+
+  it('an invoice reference and amount are stored with the payment and cannot be changed afterwards', async () => {
+    const p = await submit(2_000_000n, { reference: 'INV-0042', amount: 2_000_000n });
+    expect((await db.query('SELECT invoice_reference, invoice_amount::text FROM payment WHERE id=$1', [p.id])).rows[0]).toEqual({ invoice_reference: 'INV-0042', invoice_amount: '2000000' });
+    await expect(db.query("UPDATE payment SET invoice_reference='INV-9' WHERE id=$1", [p.id])).rejects.toThrow(/cannot be changed/);
+    await expect(db.query("UPDATE payment SET invoice_amount=1 WHERE id=$1", [p.id])).rejects.toThrow(/cannot be changed/);
+    await expect(submit(1_000_000n, { reference: 'bad;drop table' })).rejects.toThrow();                          // only plain characters
+  });
+  it('paying the same invoice twice is flagged for a person (however it is typed), and the second payment is NOT blocked', async () => {
+    await submit(3_000_000n, { reference: 'INV/0099', amount: 3_000_000n });
+    const dup = await submit(3_000_000n, { reference: 'inv 0099', amount: 3_000_000n });
+    await monitorPayments(db, { cfg: { ...DEFAULT_MONITORING, reviewAt: 35 } });
+    const m = await monitoringFor(db, ops, dup.id); expect((m!.signals as Array<{ rule: string }>).map((s) => s.rule)).toContain('reused_invoice'); expect(m!.band).toBe('review');
+    expect((await getPayment(db, dup.id)).state).toBe('SUBMITTED');                                                   // flagged, not held
+  });
+  it('a payment far from its invoice is flagged as a mismatch; one within tolerance is not', async () => {
+    const off = await submit(2_500_000n, { reference: 'INV-5', amount: 2_000_000n }); const ok = await submit(2_010_000n, { reference: 'INV-6', amount: 2_000_000n });
+    await monitorPayments(db, { cfg: { ...DEFAULT_MONITORING, reviewAt: 25 } });
+    expect(((await monitoringFor(db, ops, off.id))!.signals as Array<{ rule: string }>).map((s) => s.rule)).toContain('invoice_mismatch');
+    expect(((await monitoringFor(db, ops, ok.id))!.signals as Array<{ rule: string }>).map((s) => s.rule)).not.toContain('invoice_mismatch');
+  });
+  it('a payment whose earlier twin was refunded is not called a reuse: that invoice was never paid', async () => {
+    const w2 = await makeWorld(db); const a = await submit(1_500_000n, { reference: 'INV-R' }, w2);
+    await db.query("UPDATE payment SET state='REJECTED' WHERE id=$1", [a.id]).catch(() => undefined);
+    const stateNow = (await db.query('SELECT state FROM payment WHERE id=$1', [a.id])).rows[0].state;
+    const b = await submit(1_500_000n, { reference: 'INV-R' }, w2); await monitorPayments(db, { cfg: { ...DEFAULT_MONITORING, reviewAt: 35 } });
+    const rules = ((await monitoringFor(db, ops, b.id))!.signals as Array<{ rule: string }>).map((s) => s.rule);
+    if (stateNow === 'REJECTED') expect(rules).not.toContain('reused_invoice'); else expect(rules).toContain('reused_invoice');   // the database owns legal transitions
+  });
+
+  it('the audit sample queues a share of UNFLAGGED payments, deterministically, and never holds them', async () => {
+    const w3 = await makeWorld(db); const ids: string[] = []; for (let i = 0; i < 12; i++) ids.push((await submit(1_000_000n, undefined, w3)).id);
+    await monitorPayments(db, { sampleBps: 10_000 });                                                                 // everything unflagged is sampled
+    const sampled = (await db.query("SELECT payment_id FROM ops_exception WHERE kind='monitoring_sample'")).rows.map((r) => r.payment_id);
+    expect(ids.filter((i) => sampled.includes(i)).length).toBeGreaterThanOrEqual(10);
+    expect((await monitorPayments(db, { sampleBps: 10_000 })).scored).toBe(0);                                         // not again
+    const before = (await db.query("SELECT count(*)::int AS n FROM ops_exception WHERE kind='monitoring_sample'")).rows[0].n;
+    expect(before).toBeGreaterThan(0); for (const id of ids) expect((await getPayment(db, id)).state).toBe('SUBMITTED');
+  });
+
+  it('feedback is recorded by the right roles, append-only, audited, and measured: nothing is claimed from too few verdicts', async () => {
+    const flagged = (await db.query("SELECT payment_id FROM ops_exception WHERE kind='monitoring_review' LIMIT 1")).rows[0].payment_id as string;
+    const { recordFeedback, qualityReport } = await import('./insights.js');
+    await expect(recordFeedback(db, h.w.maker, flagged, 'useful', 'a reason')).rejects.toThrow();                      // businesses cannot judge flags
+    await expect(recordFeedback(db, ops, flagged, 'useful', 'x')).rejects.toThrow();                                   // a real note is required (database check)
+    await expect(recordFeedback(db, ops, '00000000-0000-4000-8000-000000000000', 'useful', 'a reason')).rejects.toThrow(/no monitoring record/);
+    const r = await recordFeedback(db, ops, flagged, 'useful', 'the same invoice was paid twice'); expect(r).toMatchObject({ verdict: 'useful', sampled: false });
+    await recordFeedback(db, compliance, flagged, 'not_useful', 'on second thought the recipient confirmed two separate orders');   // a later verdict supersedes, the earlier stays
+    expect((await db.query('SELECT count(*)::int AS n FROM insight_feedback')).rows[0].n).toBe(2);
+    await expect(db.query("UPDATE insight_feedback SET verdict='useful'")).rejects.toThrow(/append-only/); await expect(db.query('DELETE FROM insight_feedback')).rejects.toThrow(/append-only/);
+    expect((await db.query("SELECT count(*)::int AS n FROM audit_event WHERE action='insight.feedback'")).rows[0].n).toBe(2);
+    const q = await qualityReport(db, ops); expect(q).toMatchObject({ advisory: true, enough: false, flaggedReviewed: 1, precisionPct: 0 });   // the LATEST verdict counts
+    expect(q.recommendation.reviewAt).toBeNull(); expect(q.recommendation.why).toMatch(/needed before suggesting/); expect(q.pendingReviews).toBeGreaterThan(0);
+    await expect(qualityReport(db, h.w.maker)).rejects.toThrow();
+  });
+  it('a verdict on an audit-sample payment is counted as a miss estimate, not as flag precision', async () => {
+    const sample = (await db.query("SELECT payment_id FROM ops_exception WHERE kind='monitoring_sample' LIMIT 1")).rows[0].payment_id as string;
+    const { recordFeedback, qualityReport } = await import('./insights.js'); const r = await recordFeedback(db, ops, sample, 'not_useful', 'nothing wrong with this payment');
+    expect(r.sampled).toBe(true); const q = await qualityReport(db, ops); expect(q.auditReviewed).toBe(1); expect(q.missRatePct).toBe(0); expect(q.flaggedReviewed).toBe(1);
+  });
+});

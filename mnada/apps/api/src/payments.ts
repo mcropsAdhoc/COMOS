@@ -113,6 +113,8 @@ export interface CreatePaymentRequest {
   destinationCountry: string;
   rail: Rail;
   idempotencyKey: string;
+  /** Optional: what this payment pays. Used only to flag reuse and mismatch for a person; it never blocks a payment. */
+  invoice?: { reference: string; amount?: bigint };
   now?: Date;
 }
 
@@ -123,15 +125,15 @@ export async function createPayment(db: Db, req: CreatePaymentRequest): Promise<
   const actor = { id: req.principal.userId, role: 'business_maker' };
   try {
     return await idempotent(db, `payment.create:${req.organisationId}`, req.idempotencyKey,
-      { b: req.beneficiaryId, a: toJson(req.amount), s: req.sourceCountry, d: req.destinationCountry, r: req.rail, u: actor.id },
+      { b: req.beneficiaryId, a: toJson(req.amount), s: req.sourceCountry, d: req.destinationCountry, r: req.rail, u: actor.id, ...(req.invoice ? { i: req.invoice.reference, ia: req.invoice.amount?.toString() ?? null } : {}) },
       async (tx) => {
         withinLimit(await memberLimit(tx, actor.id, req.organisationId, 'business_maker', req.amount.currency), req.amount, 'maker');
         // R2/R3: checked before anything is written, so the caller gets the reasons rather than a bare constraint error.
         const decision = await policyGate(tx, req, req.now ?? new Date());
         const r = await tx.query<Row>(
-          `INSERT INTO payment (organisation_id, beneficiary_id, maker_id, amount, currency, source_country, destination_country, rail, idempotency_key)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING ${COLS}`,
-          [req.organisationId, req.beneficiaryId, actor.id, req.amount.amount.toString(), req.amount.currency, req.sourceCountry, req.destinationCountry, req.rail, req.idempotencyKey]);
+          `INSERT INTO payment (organisation_id, beneficiary_id, maker_id, amount, currency, source_country, destination_country, rail, idempotency_key, invoice_reference, invoice_amount)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING ${COLS}`,
+          [req.organisationId, req.beneficiaryId, actor.id, req.amount.amount.toString(), req.amount.currency, req.sourceCountry, req.destinationCountry, req.rail, req.idempotencyKey, req.invoice?.reference ?? null, req.invoice?.amount?.toString() ?? null]);
         const p = view(r.rows[0]!);
         await appendAudit(tx, { actorId: actor.id, actorRole: actor.role, action: 'payment.created', entityType: 'payment', entityId: p.id, payload: { state: p.state, amount: p.amount, rail: p.rail, policyVersion: decision.policyVersion } });
         await enqueue(tx, 'payment.state_changed', { paymentId: p.id, from: null, to: p.state, version: p.version }, `payment:${p.id}:v${p.version}`);

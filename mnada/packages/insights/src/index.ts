@@ -8,3 +8,4 @@ export * from './explain.js';
 export * from './triage.js';
 export * from './forecast.js';
 export * from './model.js';
+export * from './quality.js';

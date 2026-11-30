@@ -131,3 +131,10 @@ export async function proposeClosureAction(f: FormData) {
   if (evidence.length < 30) throw new FormError('Write what the provider confirmed, who said it, when, and where it is kept (at least 30 characters).');
   await attempt(() => to, 'Proposed. An administrator must confirm it; the provider is asked again at that moment.', to, () => post(f, `/v1/ops/netting-batches/${text(f, 'id')}/close-stablecoin-attempt`, { evidence }));
 }
+
+// ---- advisory flags: a reviewer says whether a flag was useful (this is how the flags are measured)
+export async function feedbackAction(f: FormData) {
+  const to = '/console/insights'; const verdict = text(f, 'verdict');
+  if (!['useful', 'not_useful'].includes(verdict)) throw new Error('unknown verdict');
+  await attempt(() => to, 'Thank you. Your verdict is on the record and helps tune the flags.', to, () => post(f, `/v1/ops/insights/payments/${text(f, 'id')}/feedback`, { verdict, note: reasonOf(f) }));
+}

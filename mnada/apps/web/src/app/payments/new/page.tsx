@@ -32,6 +32,12 @@ export default async function NewPayment({ searchParams }: { searchParams: Promi
             {bens.items.map((b) => <option key={b.id} value={b.id}>{b.name} ({countryName(b.country)})</option>)}
           </select>
         </Field>
+        <Field id="invoiceReference" label="Invoice number (optional)" hint="The invoice this pays. It helps catch an invoice paid twice. It never blocks a payment.">
+          <input id="invoiceReference" name="invoiceReference" autoComplete="off" maxLength={60} pattern="[A-Za-z0-9._/ \-]{1,60}" />
+        </Field>
+        <Field id="invoiceAmount" label="Invoice amount (optional)" hint="In the currency you pay. If it differs from the amount you pay, a reviewer may take a look.">
+          <input id="invoiceAmount" name="invoiceAmount" inputMode="decimal" autoComplete="off" />
+        </Field>
         <Field id="amount" label="Amount you pay" hint="Without decimals for UGX and RWF; up to 2 decimals for KES and TZS. You will see the fee and what the recipient gets before anyone approves.">
           <input id="amount" name="amount" inputMode="decimal" autoComplete="off" required />
         </Field>

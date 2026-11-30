@@ -43,6 +43,10 @@ const schema = z.object({
   AUCTION_RESERVE_BPS: z.coerce.number().int().min(0).max(1000).default(100),
   /** 'database' makes the request limit hold across every API process (one small write per request); 'memory' limits each process on its own. */
   RATE_LIMIT_STORE: z.enum(['memory', 'database']).default('memory'),
+  /** Score at which a payment is put in the review queue (advisory; 20 to 95). `GET /v1/ops/insights/quality` suggests a value from reviewers' verdicts. */
+  MONITOR_REVIEW_AT: z.coerce.number().int().min(20).max(95).default(60),
+  /** Share of UNFLAGGED payments (in basis points) also queued for a quick audit review, so what is being missed can be estimated. */
+  MONITOR_SAMPLE_BPS: z.coerce.number().int().min(0).max(2000).default(200),
   /** Set only when a trusted proxy sets X-Forwarded-For. */
   TRUST_PROXY: z.enum(['true', 'false']).default('false'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
