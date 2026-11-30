@@ -6,6 +6,7 @@ import { api } from '@/lib/api';
 import { bpsPercent, formatMoney, IN_PROGRESS, STATUS, when } from '@/lib/format';
 import { hasAny, isBusiness, requireSession } from '@/lib/session';
 import type { PaymentDetail, TimelineItem } from '@/lib/types';
+interface Explain { headline: string; headlineText: string; whatHappened: string[]; whatHappensNext: string; whoActs: string; typicalWait: string; needsYourAction: boolean }
 import { approveAction, requoteAction, submitAction } from '../actions';
 
 export const metadata: Metadata = { title: 'Payment' };
@@ -13,7 +14,7 @@ export const metadata: Metadata = { title: 'Payment' };
 export default async function PaymentPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const { id } = await params; const q = await searchParams; const here = `/payments/${id}`; const s = await requireSession(here);
   if (!isBusiness(s)) return <Shell session={s}><p className="flash err">This page is for your organisation’s users.</p></Shell>;
-  const [p, ev] = await Promise.all([api<PaymentDetail>(`/v1/payments/${id}`, { next: here }), api<{ items: TimelineItem[] }>(`/v1/payments/${id}/events`, { next: here })]);
+  const [p, ev, why] = await Promise.all([api<PaymentDetail>(`/v1/payments/${id}`, { next: here }), api<{ items: TimelineItem[] }>(`/v1/payments/${id}/events`, { next: here }), api<Explain>(`/v1/payments/${id}/explain`, { next: here }).catch(() => null)]);
   const st = STATUS[p.state];
   const quoteLive = p.quote ? new Date(p.quote.expiresAt).getTime() > Date.now() : false;
   const mine = p.makerId === s.userId;
@@ -54,6 +55,15 @@ export default async function PaymentPage({ params, searchParams }: { params: Pr
             <dt>Reference</dt><dd><strong>{p.funding.reference}</strong></dd>
           </dl>
           <p className="hint">Use exactly this amount and reference. A different amount means the payment is held and your money is returned.</p>
+        </Card>) : null}
+
+      {why ? (
+        <Card title="In plain words">
+          <p><strong>{why.headline}</strong></p>
+          {why.whatHappened.length ? <ul>{why.whatHappened.map((x) => <li key={x}>{x}</li>)}</ul> : null}
+          <p>{why.whatHappensNext}</p>
+          <p className="muted">Next to act: {why.whoActs}. Usually: {why.typicalWait}.{why.needsYourAction ? ' This needs you.' : ''}</p>
+          <p className="hint">Written automatically from the facts of this payment. It explains; it never approves or changes anything.</p>
         </Card>) : null}
 
       <Card title="Progress">

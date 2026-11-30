@@ -149,6 +149,7 @@ describe('the portal and console, in a real browser, against the real API and si
       await waitForStatus(a, 'Waiting for your payment');
       const text = await a.innerText('main');
       expect(text).toMatch(/Pay to\s*Simulated Bank UG/); expect(text).toMatch(/Reference\s*MN-[0-9a-f]{8}/); expect(text).toMatch(/Amount\s*UGX 10,000,000/);
+      expect(text).toContain('In plain words'); expect(text).toMatch(/Approved\. Preparing payment instructions|Waiting for your 10,000,000 UGX/); expect(text).toMatch(/Next to act: (you|Mnada)/);   // the explanation is read in parallel with the page, so it may be one step behind expect(text).toContain('never approves or changes anything');
     });
 
     it('the buyer pays, the partners complete it, and the customer sees every step', async () => {
@@ -251,6 +252,9 @@ describe('the portal and console, in a real browser, against the real API and si
       expect(text).toContain('Not ready'); expect(text).toMatch(/simulators/);
       expect(text).toMatch(/Not possible in this build/);                       // live mode does not exist
       expect(text).not.toMatch(/ready for live money\s*[:.]?\s*yes/i);
+      await ops.goto('/console/insights');
+      const ins = await ops.innerText('main'); expect(ins).toContain('Advice for people'); expect(ins).toContain('Nothing on this page approves, releases, holds, pays or closes anything'); expect(ins).toContain('Open exceptions, most urgent first');
+      expect(ins).toMatch(/No forecast yet|Expected offset/);                                                  // with little history it says so instead of inventing a forecast
       await ops.goto('/console/liquidity');
       const liq = await ops.innerText('main');
       expect(liq).toContain('Stablecoin limits in force'); expect(liq).toMatch(/\d+ bps/); expect(liq).toMatch(/No auctions yet/);

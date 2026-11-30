@@ -14,6 +14,7 @@ import { addMembership, setRiskTier } from './organisations.js';
 import { screenSubject } from './screening.js';
 import { approveResidualAfterFxMove } from './netting.js';
 import { appendAudit } from './audit.js';
+import { explainForPayment, forecastQueue, monitoringFor, triageQueue } from './insights.js';
 import { balancesAsOf } from './ledger.js';
 import { confirmAttemptClosure, listClosures, proposeAttemptClosure } from './attempt-closure.js';
 import { confirmStablecoinSetting, enterStablecoinSetting, stablecoinLimits } from './stablecoin-settings.js';
@@ -301,6 +302,15 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
     }, { kind: 'staff' });
     return { data: { acknowledgedUpTo: r } };
   });
+  // ---- advisory intelligence (decision 0019): explain, rank, forecast, flag. None of these changes anything.
+  route({ method: 'GET', path: '/v1/payments/:id/explain', summary: 'Where this payment is, why, who has to act and about how long it takes, in plain words (advisory)', roles: [] },
+  async (req, _b, p) => ({ data: await explainForPayment(db, p, id.parse(req.params).id) }));
+  route({ method: 'GET', path: '/v1/ops/insights/payments/:id', summary: 'The monitoring score for a payment with its signals and inputs (advisory: flags a person, never blocks)', roles: ['mnada_operations', 'compliance_officer', 'administrator'] },
+  async (req, _b, p) => ({ data: await monitoringFor(db, p, id.parse(req.params).id) }));
+  route({ method: 'GET', path: '/v1/ops/insights/exceptions', summary: 'Open exceptions ranked, with the closest earlier cases and the runbook (advisory: a person decides and closes)', roles: [...STAFF] },
+  async (_req, _b, p) => ({ data: { items: await triageQueue(db, p) } }));
+  route({ method: 'GET', path: '/v1/ops/insights/forecast', summary: 'Expected flows, offset and liquidity advice, with how accurate the method has been (advisory)', roles: ['mnada_operations', 'partner_operator', 'administrator'] },
+  async (_req, _b, p) => ({ data: await forecastQueue(db, p) }));
   route({ method: 'GET', path: '/v1/ops/ledger/as-of', summary: 'What the books said at a past moment (rebuilt from the append-only journals; not a database recovery)', roles: [...STAFF] },
   async (req) => {
     const q = z.object({ at: z.iso.datetime() }).parse(req.query); const at = new Date(q.at);

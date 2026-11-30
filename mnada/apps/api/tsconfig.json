@@ -28,6 +28,9 @@
     },
     {
       "path": "../../packages/netting"
+    },
+    {
+      "path": "../../packages/insights"
     }
   ]
 }

@@ -177,3 +177,6 @@ Field-encryption key rotation: a key ring, a re-encryption job (`npm run rotate-
 
 ## What M15 adds
 Mock backends for everything not yet confirmed: a registry that talks the wire protocol to mock partner hosts (with a pretend bank screen), a mock key service with wrapped keys, a mock pager, and compose services for them. See `docs/mocks.md` and `docs/decisions/0015-m15-mocks.md`. Legal documents, sign-offs and the pentest are deliberately not mocked.
+
+## What M19 adds (AI-native advisory components)
+A payment explainer, transaction monitoring that flags for review without holding, exception triage and a flow forecast with its own stated error. Advisory only, structurally unable to act. See `docs/ai-native.md` and `docs/decisions/0019-m19-advisory-intelligence.md`.

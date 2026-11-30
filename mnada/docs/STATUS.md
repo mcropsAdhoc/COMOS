@@ -11,6 +11,9 @@ Mnada coordinates cross-border B2B settlement between licensed partners: it nets
 ## Mocks
 Everything not yet confirmed has a labelled mock (partner banks over the wire protocol, a key service, a pager) except the things that must be real documents. See `docs/mocks.md` and decision 0015.
 
+## Advisory intelligence
+Explains payments in plain words, flags unusual payments for review, ranks exceptions and forecasts flows, all advisory and none able to act. See `docs/ai-native.md` and decision 0019. Value claims against competitors are hypotheses to test in the pilot.
+
 ## Reading the past
 `GET /v1/ops/ledger/as-of?at=` rebuilds the books as they stood at a past moment (decision 0016). It is not database recovery.
 
@@ -30,7 +33,7 @@ Everything not yet confirmed has a labelled mock (partner banks over the wire pr
 | Conformance suites for partners, stablecoin providers, liquidity providers | `apps/api/src/conformance.ts` |
 | Threat model, penetration-test brief | `docs/security/` |
 
-13 migrations, 18 decision records, 15 runbooks, and a system audit (`docs/AUDIT.md`). Run `npm run check` (lint, typecheck, unit tests), `npm run e2e` (browser), `npm run load`, `npm run rehearse`, `npm run verify:deploy`.
+14 migrations, 19 decision records, 15 runbooks, and a system audit (`docs/AUDIT.md`). Run `npm run check` (lint, typecheck, unit tests), `npm run e2e` (browser), `npm run load`, `npm run rehearse`, `npm run verify:deploy`.
 
 ## What only people can supply (R8 blocks live money until these exist)
 | Item | Who | Blocks |

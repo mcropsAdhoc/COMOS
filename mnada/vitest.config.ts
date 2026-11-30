@@ -11,6 +11,7 @@ export default defineConfig({
       '@mnada/adapters': fileURLToPath(new URL('./packages/adapters/src/index.ts', import.meta.url)),
       '@mnada/simulators': fileURLToPath(new URL('./packages/simulators/src/index.ts', import.meta.url)),
       '@mnada/netting': fileURLToPath(new URL('./packages/netting/src/index.ts', import.meta.url)),
+      '@mnada/insights': fileURLToPath(new URL('./packages/insights/src/index.ts', import.meta.url)),
       '@mnada/ledger': fileURLToPath(new URL('./packages/ledger/src/index.ts', import.meta.url)),
     },
   },

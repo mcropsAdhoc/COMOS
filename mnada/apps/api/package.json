@@ -20,6 +20,7 @@
     "@mnada/policy": "*",
     "@mnada/adapters": "*",
     "@mnada/simulators": "*",
-    "@mnada/netting": "*"
+    "@mnada/netting": "*",
+    "@mnada/insights": "*"
   }
 }

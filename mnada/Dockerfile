@@ -8,6 +8,7 @@ COPY packages/adapters/package.json packages/adapters/
 COPY packages/simulators/package.json packages/simulators/
 COPY packages/policy/package.json packages/policy/
 COPY packages/netting/package.json packages/netting/
+COPY packages/insights/package.json packages/insights/
 COPY apps/api/package.json apps/api/
 COPY apps/web/package.json apps/web/
 RUN npm ci
@@ -34,6 +35,8 @@ COPY --from=build /app/packages/policy/package.json packages/policy/package.json
 COPY --from=build /app/packages/policy/dist packages/policy/dist
 COPY --from=build /app/packages/netting/package.json packages/netting/package.json
 COPY --from=build /app/packages/netting/dist packages/netting/dist
+COPY --from=build /app/packages/insights/package.json packages/insights/package.json
+COPY --from=build /app/packages/insights/dist packages/insights/dist
 COPY --from=build /app/apps/api/package.json apps/api/package.json
 COPY --from=build /app/apps/api/dist apps/api/dist
 COPY db db
