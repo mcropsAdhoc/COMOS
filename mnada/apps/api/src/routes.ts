@@ -13,6 +13,7 @@ import { countsByState, listBatches, listBeneficiaries, listMemberships, listOrg
 import { addMembership, setRiskTier } from './organisations.js';
 import { screenSubject } from './screening.js';
 import { approveResidualAfterFxMove } from './netting.js';
+import { appendAudit } from './audit.js';
 import { balancesAsOf } from './ledger.js';
 import { confirmAttemptClosure, listClosures, proposeAttemptClosure } from './attempt-closure.js';
 import { confirmStablecoinSetting, enterStablecoinSetting, stablecoinLimits } from './stablecoin-settings.js';
@@ -283,6 +284,23 @@ export function registerRoutes(app: FastifyInstance, deps: RouteDeps): void {
   async (_req, body, p) => ({ status: 201, data: { id: await enterStablecoinSetting(db, p, body), status: 'awaiting_confirmation' } }));
   route({ method: 'POST', path: '/v1/admin/stablecoin-settings/:id/confirm', summary: 'Confirm stablecoin settings (step 2 of 2, a different administrator)', roles: ['administrator'], write: true },
   async (req, _b, p) => { await confirmStablecoinSetting(db, p, id.parse(req.params).id); return { data: { status: 'confirmed' } }; });
+  route({ method: 'GET', path: '/v1/admin/config-changes', summary: 'Direct changes to configuration tables (route costs, pool minimums, partners, memberships, corridors, flags) and which are unacknowledged', roles: ['administrator', 'compliance_officer'] },
+  async () => {
+    const mark = Number((await db.query<{ m: string | null }>('SELECT max(up_to_change)::text AS m FROM config_change_ack')).rows[0]!.m ?? 0);
+    const rows = (await db.query('SELECT id, at, table_name, operation, row_data_old, row_data_new, db_user, application, client_addr FROM config_change ORDER BY id DESC LIMIT 200')).rows;
+    return { data: { acknowledgedUpTo: mark, items: rows.map((r) => ({ ...r, acknowledged: Number(r.id) <= mark })) } };
+  });
+  route({ method: 'POST', path: '/v1/admin/config-changes/acknowledge', summary: 'Record that the configuration changes so far were expected, with who asked for them and why', roles: ['administrator'], write: true, body: z.object({ note: z.string().min(10).max(500) }) },
+  async (_req, body, p) => {
+    const r = await withTransaction(db, async (tx) => {
+      const max = Number((await tx.query<{ m: string | null }>('SELECT max(id)::text AS m FROM config_change')).rows[0]!.m ?? 0);
+      if (max === 0) throw Object.assign(new Error('there are no configuration changes to acknowledge'), { statusCode: 409 });
+      await tx.query('INSERT INTO config_change_ack (up_to_change, acknowledged_by, note) VALUES ($1,$2,$3)', [max, p.userId, body.note]);
+      await appendAudit(tx, { actorId: p.userId, actorRole: 'administrator', action: 'config_changes.acknowledged', entityType: 'config_change', entityId: String(max), payload: { upTo: max, note: body.note } });
+      return max;
+    }, { kind: 'staff' });
+    return { data: { acknowledgedUpTo: r } };
+  });
   route({ method: 'GET', path: '/v1/ops/ledger/as-of', summary: 'What the books said at a past moment (rebuilt from the append-only journals; not a database recovery)', roles: [...STAFF] },
   async (req) => {
     const q = z.object({ at: z.iso.datetime() }).parse(req.query); const at = new Date(q.at);

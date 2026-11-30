@@ -1,3 +1,4 @@
+import { availableParallelism } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 
@@ -13,5 +14,7 @@ export default defineConfig({
       '@mnada/ledger': fileURLToPath(new URL('./packages/ledger/src/index.ts', import.meta.url)),
     },
   },
-  test: { include: ['packages/**/*.test.ts', 'apps/**/*.test.ts'], testTimeout: 20_000 },
+  // The database lives on the same machine as the tests. Leave it a core: with every core busy, DB-heavy tests (the ledger property test, the restore drill)
+  // slowed past their timeouts in about one full run in ten (audit finding F8). Fewer workers cost a few seconds and removed the contention.
+  test: { include: ['packages/**/*.test.ts', 'apps/**/*.test.ts'], testTimeout: 30_000, maxWorkers: Math.max(1, (Number(process.env.VITEST_WORKERS) || 0) || Math.max(1, (availableParallelism()) - 1)) },
 });

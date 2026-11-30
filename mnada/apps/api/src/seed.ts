@@ -27,4 +27,7 @@ export async function applySeed(db: Db, name = '0001_dev.sql', dir = SEEDS_DIR):
       }
     });
   }
+  // The seed's own configuration rows are the starting point, not a change someone must explain: record them as acknowledged, by the seed.
+  await db.query(`INSERT INTO config_change_ack (up_to_change, acknowledged_by, note)
+    SELECT max(id), 'seed', 'initial simulator seed (db/seeds)' FROM config_change HAVING max(id) > COALESCE((SELECT max(up_to_change) FROM config_change_ack), 0)`);
 }

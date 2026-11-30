@@ -52,6 +52,14 @@ export async function evaluateAlerts(db: Db, now: Date = new Date(), t: Threshol
   const overdue = await db.query<{ n: number }>("SELECT count(*)::int AS n FROM auction WHERE state='open' AND now() > deadline + interval '2 minutes'");
   if (overdue.rows[0]!.n) add({ key: 'auction_overdue', severity: 'warning', title: 'An auction is past its deadline and has not been closed (is the worker running?)', detail: { count: overdue.rows[0]!.n }, runbook: 'docs/runbooks/liquidity-auction.md' });
 
+  // Configuration that changed through direct database access and nobody has said was expected. Nothing in the application edits these tables.
+  const cfg = await db.query<{ t: string; n: number }>(
+    `SELECT table_name AS t, count(*)::int AS n FROM config_change
+      WHERE id > COALESCE((SELECT max(up_to_change) FROM config_change_ack), 0)
+        AND (operation <> 'INSERT' OR table_name NOT IN ('membership','membership_limit'))
+      GROUP BY table_name ORDER BY 1`);
+  if (cfg.rowCount) add({ key: 'config_changed_directly', severity: 'warning', title: 'Configuration was changed directly in the database and has not been acknowledged', detail: { tables: Object.fromEntries(cfg.rows.map((r) => [r.t, r.n])) }, runbook: 'docs/runbooks/config-change.md' });
+
   const low = await db.query<{ partner_ref: string; currency: string; avail: string; minimum_level: string }>(
     `SELECT p.partner_ref, p.currency, (lb.balance - COALESCE((SELECT sum(r.amount) FROM reservation r WHERE r.pool_id = p.id AND r.state = 'active'), 0))::text AS avail, p.minimum_level::text
        FROM pool_account p JOIN ledger_balance lb ON lb.account_id = p.ledger_account_id WHERE p.minimum_level > 0 AND lb.balance - COALESCE((SELECT sum(r.amount) FROM reservation r WHERE r.pool_id = p.id AND r.state = 'active'), 0) < p.minimum_level`);
